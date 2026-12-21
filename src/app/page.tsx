@@ -1,853 +1,1103 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CATEGORY_LABELS,
   NOTE_CATEGORIES,
+  PLATFORM_LABELS,
+  type FolderRecord,
+  type IdeaSynthesisRecord,
+  type IngestionJobRecord,
   type NoteCategory,
   type NoteRecord,
   type SourcePlatform,
 } from "@/core/types";
-import { MarkdownView } from "@/components/MarkdownView";
+import { extractPreviewBullets, findRelatedNotes } from "@/core/relations";
+import {
+  IconAlertCircle,
+  IconArrowUpRight,
+  IconBookOpen,
+  IconCheck,
+  IconGitMerge,
+  IconImagePlus,
+  IconInbox,
+  IconLayoutGrid,
+  IconLightbulb,
+  IconList,
+  IconPlay,
+  IconPlus,
+  IconSearch,
+  IconTerminal,
+} from "@/components/Icons";
+import { LiveWeaveBoard } from "@/components/LiveWeaveBoard";
+import { NoteReaderDrawer } from "@/components/NoteReaderDrawer";
+import { ShareModal } from "@/components/ShareModal";
+import { CommandPalette } from "@/components/CommandPalette";
 
-const MAX_FILE_BYTES = 12 * 1024 * 1024; // 12MB
+type NavView = "all" | "weave" | "inbox" | `folder:${string}`;
 
-const CATEGORY_STYLES: Record<
-  NoteCategory,
-  { badge: string; dot: string; active: string }
-> = {
-  dev_tip: {
-    badge: "border-sky-400/30 bg-sky-500/15 text-sky-300",
-    dot: "bg-sky-400",
-    active: "border-sky-400/50 bg-sky-500/20 text-sky-200 shadow-sky-500/20",
-  },
-  app_idea: {
-    badge: "border-amber-400/30 bg-amber-500/15 text-amber-300",
-    dot: "bg-amber-400",
-    active: "border-amber-400/50 bg-amber-500/20 text-amber-200 shadow-amber-500/20",
-  },
-  ui_ux: {
-    badge: "border-fuchsia-400/30 bg-fuchsia-500/15 text-fuchsia-300",
-    dot: "bg-fuchsia-400",
-    active:
-      "border-fuchsia-400/50 bg-fuchsia-500/20 text-fuchsia-200 shadow-fuchsia-500/20",
-  },
-  study: {
-    badge: "border-emerald-400/30 bg-emerald-500/15 text-emerald-300",
-    dot: "bg-emerald-400",
-    active:
-      "border-emerald-400/50 bg-emerald-500/20 text-emerald-200 shadow-emerald-500/20",
-  },
-  productivity: {
-    badge: "border-violet-400/30 bg-violet-500/15 text-violet-300",
-    dot: "bg-violet-400",
-    active:
-      "border-violet-400/50 bg-violet-500/20 text-violet-200 shadow-violet-500/20",
-  },
-  other: {
-    badge: "border-slate-500/40 bg-slate-500/15 text-slate-300",
-    dot: "bg-slate-400",
-    active: "border-slate-400/50 bg-slate-500/25 text-slate-100",
-  },
-};
-
-const QUICK_SAMPLES = [
-  {
-    label: "⚡ Next.js 성능 팁",
-    text: "Next.js App Router에서 React.cache와 revalidateTag를 조합하면 DB 중복 호출을 80% 줄이고, 사용자 액션 직후 필요한 영역만 즉시 갱신할 수 있다.",
-  },
-  {
-    label: "✨ 감성 습관 앱 UI",
-    text: "인스타 릴스에서 본 마이크로 인터랙션 팁: 체크박스를 누를 때 작은 컨페티와 햅틱 피드백을 주고, 7일 연속 달성 시 카드 테두리에 은은한 오로라 그라데이션이 켜지면 리텐션이 크게 오른다.",
-  },
-  {
-    label: "🤖 AI 에이전트 아이디어",
-    text: "유튜브 쇼츠에서 본 사이드 프로젝트 아이디어: 회의 녹음이나 짧은 영상을 던지면 자동으로 실행 체크리스트를 뽑아서 MCP로 개발 에디터에 바로 넘겨주는 개인 지식 비서.",
-  },
-];
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result ?? "");
-      const base64 = result.includes(",") ? result.split(",")[1] : result;
-      resolve(base64);
-    };
-    reader.onerror = () => reject(new Error("파일 읽기에 실패했습니다."));
-    reader.readAsDataURL(file);
-  });
-}
-
-function detectPlatformPreview(inputUrl: string): SourcePlatform | null {
-  const v = inputUrl.trim().toLowerCase();
-  if (!v) return null;
-  if (v.includes("youtube.com/shorts") || v.includes("youtu.be/")) {
-    return "youtube_shorts";
-  }
-  if (v.includes("instagram.com/reel") || v.includes("instagram.com/p/")) {
-    return "instagram_reels";
-  }
-  if (v.startsWith("http://") || v.startsWith("https://")) {
-    return "other";
-  }
-  return null;
-}
-
-function formatRelativeTime(iso: string): string {
+function formatRelativeDate(iso: string): string {
   const diffMs = Date.now() - new Date(iso).getTime();
-  const mins = Math.floor(diffMs / 60000);
-  if (mins < 1) return "방금 전";
+  const mins = Math.max(1, Math.floor(diffMs / 60000));
   if (mins < 60) return `${mins}분 전`;
   const hours = Math.floor(mins / 60);
   if (hours < 24) return `${hours}시간 전`;
   const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}일 전`;
-  return new Date(iso).toLocaleDateString("ko-KR", {
-    month: "short",
-    day: "numeric",
-  });
-}
-
-function PlatformPill({ platform }: { platform: SourcePlatform }) {
-  if (platform === "youtube_shorts") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-300">
-        <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
-        Shorts
-      </span>
-    );
-  }
-  if (platform === "instagram_reels") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-pink-500/30 bg-gradient-to-r from-pink-500/20 to-amber-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-pink-200">
-        <span className="h-1.5 w-1.5 rounded-full bg-pink-400" />
-        Reels
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[11px] font-medium text-slate-300">
-      Memo
-    </span>
-  );
+  return `${days}일 전`;
 }
 
 export default function HomePage() {
-  const [url, setUrl] = useState("");
-  const [rawText, setRawText] = useState("");
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
   const [notes, setNotes] = useState<NoteRecord[]>([]);
-  const [storage, setStorage] = useState<"supabase" | "memory" | null>(null);
-  const [lastMode, setLastMode] = useState<"gemini" | "mock" | null>(null);
-  const [viewMode, setViewMode] = useState<"all" | "ideas">("all");
-  const [selectedCategory, setSelectedCategory] = useState<string>("all");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [folders, setFolders] = useState<FolderRecord[]>([]);
+  const [jobs, setJobs] = useState<IngestionJobRecord[]>([]);
+  const [storageMode, setStorageMode] = useState<string>("loading");
+  const [loading, setLoading] = useState(true);
+
+  const [nav, setNav] = useState<NavView>("all");
+  const [categoryFilter, setCategoryFilter] = useState<NoteCategory | "all">("all");
+  const [platformFilter, setPlatformFilter] = useState<SourcePlatform | "all">("all");
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+  const [search, setSearch] = useState("");
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [aiSynthesis, setAiSynthesis] = useState<IdeaSynthesisRecord | null>(null);
+  const [synthesizing, setSynthesizing] = useState(false);
+
   const [activeNote, setActiveNote] = useState<NoteRecord | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [addingFolder, setAddingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
 
-  const [loading, setLoading] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [resolvingJobId, setResolvingJobId] = useState<string | null>(null);
+  const [resolveMemo, setResolveMemo] = useState("");
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const detectedPlatform = useMemo(() => detectPlatformPreview(url), [url]);
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => {
+      setToastMsg((prev) => (prev === msg ? null : prev));
+    }, 2600);
+  }, []);
 
-  const fetchNotes = useCallback(async () => {
+  const fetchAll = useCallback(async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams();
-      if (selectedCategory !== "all") params.set("category", selectedCategory);
-      if (searchQuery.trim()) params.set("q", searchQuery.trim());
+      const [notesRes, foldersRes, jobsRes] = await Promise.all([
+        fetch("/api/notes"),
+        fetch("/api/folders"),
+        fetch("/api/share"),
+      ]);
+      const notesData = await notesRes.json();
+      const foldersData = await foldersRes.json();
+      const jobsData = await jobsRes.json();
 
-      const res = await fetch(`/api/notes?${params.toString()}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "노트 불러오기 실패");
-      setNotes(data.notes ?? []);
-      setStorage(data.storage ?? null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "오류가 발생했습니다.");
+      if (Array.isArray(notesData.notes)) {
+        setNotes(notesData.notes);
+        setStorageMode(notesData.storage ?? "memory");
+        if (notesData.notes.length >= 2) {
+          setSelectedIds((prev) =>
+            prev.size === 0
+              ? new Set([notesData.notes[0].id, notesData.notes[1].id])
+              : prev
+          );
+        }
+      }
+      if (Array.isArray(foldersData.folders)) {
+        setFolders(foldersData.folders);
+      }
+      if (Array.isArray(jobsData.jobs)) {
+        setJobs(jobsData.jobs);
+      }
+    } catch {
+      showToast("데이터를 불러오는 중 오류가 발생했습니다.");
     } finally {
       setLoading(false);
     }
-  }, [selectedCategory, searchQuery]);
+  }, [showToast]);
 
   useEffect(() => {
-    fetchNotes();
-  }, [fetchNotes]);
+    fetchAll();
+  }, [fetchAll]);
 
   useEffect(() => {
-    if (!selectedFile || !selectedFile.type.startsWith("image/")) {
-      setFilePreviewUrl(null);
-      return;
-    }
-    const objectUrl = URL.createObjectURL(selectedFile);
-    setFilePreviewUrl(objectUrl);
-    return () => URL.revokeObjectURL(objectUrl);
-  }, [selectedFile]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((prev) => !prev);
+      } else if (e.key === "Escape") {
+        setCmdOpen(false);
+        setActiveNote(null);
+        setShareOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
-  const visibleNotes = useMemo(() => {
-    if (viewMode === "ideas") {
-      return notes.filter((n) => n.appIdeaHook.trim().length > 0);
-    }
-    return notes;
-  }, [notes, viewMode]);
+  const filteredNotes = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return notes.filter((n) => {
+      if (nav.startsWith("folder:")) {
+        if (n.folderId !== nav.slice(7)) return false;
+      }
+      if (categoryFilter !== "all" && n.category !== categoryFilter) return false;
+      if (platformFilter !== "all" && n.sourcePlatform !== platformFilter) return false;
+      if (q) {
+        const hay =
+          `${n.title} ${n.summary} ${n.appIdeaHook} ${n.markdownContent} ${n.tags.join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [notes, nav, categoryFilter, platformFilter, search]);
 
-  const ideaCount = useMemo(
-    () => notes.filter((n) => n.appIdeaHook.trim().length > 0).length,
-    [notes]
+  const selectedNotes = useMemo(
+    () => notes.filter((n) => selectedIds.has(n.id)),
+    [notes, selectedIds]
   );
 
-  function applyFile(file: File | null) {
-    setError(null);
-    if (!file) {
-      setSelectedFile(null);
-      return;
-    }
-    if (file.size > MAX_FILE_BYTES) {
-      setError("첨부 파일은 12MB 이하의 이미지 또는 짧은 영상만 지원합니다.");
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      setSelectedFile(null);
-      return;
-    }
-    setSelectedFile(file);
-  }
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setSubmitting(true);
-    try {
-      let mediaBase64: string | undefined;
-      let mediaMimeType: string | undefined;
-      if (selectedFile) {
-        mediaBase64 = await fileToBase64(selectedFile);
-        mediaMimeType = selectedFile.type || "application/octet-stream";
+  const toggleSelect = (noteId: string) => {
+    setAiSynthesis(null);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(noteId)) next.delete(noteId);
+      else if (next.size >= 5) {
+        showToast("한 번에 최대 5개까지 엮을 수 있습니다.");
+        return prev;
+      } else {
+        next.add(noteId);
       }
+      return next;
+    });
+  };
 
-      const res = await fetch("/api/notes", {
+  const handleWeavePair = (idA: string, idB: string) => {
+    setAiSynthesis(null);
+    setSelectedIds(new Set([idA, idB]));
+    setActiveNote(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    showToast("연결된 2개의 릴스를 상단 보드에서 바로 엮었습니다.");
+  };
+
+  const handleRunAiWeave = async () => {
+    if (selectedNotes.length < 2) {
+      showToast("2개 이상의 노트를 선택해 주세요.");
+      return;
+    }
+    setSynthesizing(true);
+    try {
+      const res = await fetch("/api/ideas/synthesize", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url, rawText, mediaBase64, mediaMimeType }),
+        body: JSON.stringify({
+          noteIds: selectedNotes.map((n) => n.id),
+          notes: selectedNotes.map((n) => ({
+            id: n.id,
+            title: n.title,
+            category: n.category,
+            summary: n.summary,
+            appIdeaHook: n.appIdeaHook,
+            tags: n.tags,
+          })),
+        }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "노트 생성 실패");
-
-      setLastMode(data.mode ?? null);
-      setUrl("");
-      setRawText("");
-      setSelectedFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      await fetchNotes();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "오류가 발생했습니다.");
+      if (!res.ok) {
+        showToast(data.error || "AI 기획서 생성에 실패했습니다.");
+        return;
+      }
+      setAiSynthesis(data.synthesis);
+      showToast(
+        data.mode === "gemini"
+          ? "Gemini AI가 심층 통합 기획서를 생성했습니다."
+          : "통합 기획서 초안이 생성되었습니다."
+      );
+    } catch {
+      showToast("AI 조합 요청 중 오류가 발생했습니다.");
     } finally {
-      setSubmitting(false);
+      setSynthesizing(false);
     }
-  }
+  };
 
-  async function handleDelete(id: string) {
-    setDeletingId(id);
-    setError(null);
+  const handleCreateFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newFolderName.trim();
+    if (!trimmed) return;
+    const palette = ["#1F4A3F", "#356684", "#B35A1B", "#6E4E82", "#4B6B43"];
+    const color = palette[folders.length % palette.length];
     try {
-      const res = await fetch(`/api/notes/${id}`, { method: "DELETE" });
+      const res = await fetch("/api/folders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: trimmed, color }),
+      });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "삭제 실패");
-      setNotes((prev) => prev.filter((item) => item.id !== id));
-      if (activeNote?.id === id) setActiveNote(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "삭제 중 오류가 발생했습니다.");
-    } finally {
-      setDeletingId(null);
+      if (res.ok && data.folder) {
+        setFolders((prev) => [...prev, data.folder]);
+        setNewFolderName("");
+        setAddingFolder(false);
+        showToast(`'${data.folder.name}' 폴더가 생성되었습니다.`);
+      }
+    } catch {
+      showToast("폴더 생성에 실패했습니다.");
     }
-  }
+  };
 
-  async function handleCopyMarkdown(note: NoteRecord) {
-    const md = [
-      `# ${note.title}`,
-      `> ${note.summary}`,
-      note.appIdeaHook ? `\n**앱 개발 아이디어 훅**: ${note.appIdeaHook}` : "",
-      `\n${note.markdownContent}`,
-      note.sourceUrl ? `\n원본: ${note.sourceUrl}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
+  const handleMoveFolder = async (noteId: string, folderId: string | null) => {
+    setNotes((prev) =>
+      prev.map((n) => (n.id === noteId ? { ...n, folderId } : n))
+    );
+    setActiveNote((prev) =>
+      prev && prev.id === noteId ? { ...prev, folderId } : prev
+    );
+    try {
+      const res = await fetch(`/api/notes/${noteId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folderId }),
+      });
+      const data = await res.json();
+      const folderName =
+        folders.find((f) => f.id === folderId)?.name ?? "미분류";
+      showToast(
+        data.warning
+          ? `'${folderName}'로 이동 (DB 영구 저장은 0002 SQL 적용 필요)`
+          : `'${folderName}' 폴더로 이동했습니다.`
+      );
+    } catch {
+      showToast("폴더 이동에 실패했습니다.");
+    }
+  };
 
-    await navigator.clipboard.writeText(md);
-    setCopiedId(note.id);
-    setTimeout(() => setCopiedId((prev) => (prev === note.id ? null : prev)), 1800);
-  }
+  const handleSaveMemo = async (noteId: string, userMemo: string) => {
+    setNotes((prev) =>
+      prev.map((n) => (n.id === noteId ? { ...n, userMemo } : n))
+    );
+    setActiveNote((prev) =>
+      prev && prev.id === noteId ? { ...prev, userMemo } : prev
+    );
+    try {
+      await fetch(`/api/notes/${noteId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userMemo }),
+      });
+      showToast("여백 메모가 저장되었습니다.");
+    } catch {
+      showToast("메모 저장 중 오류가 발생했습니다.");
+    }
+  };
+
+  const handleDeleteNote = async (noteId: string) => {
+    try {
+      await fetch(`/api/notes/${noteId}`, { method: "DELETE" });
+      setNotes((prev) => prev.filter((n) => n.id !== noteId));
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(noteId);
+        return next;
+      });
+      setActiveNote(null);
+      showToast("필기 노트가 삭제되었습니다.");
+    } catch {
+      showToast("노트 삭제에 실패했습니다.");
+    }
+  };
+
+  const handleResolveJob = async (jobId: string) => {
+    if (resolveMemo.trim().length < 5) {
+      showToast("캡션이나 핵심 메모를 5자 이상 입력해 주세요.");
+      return;
+    }
+    try {
+      const res = await fetch("/api/share", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobId, rawText: resolveMemo.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "보완 분석에 실패했습니다.");
+        return;
+      }
+      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      if (data.note) {
+        setNotes((prev) => [data.note, ...prev]);
+      }
+      setResolvingJobId(null);
+      setResolveMemo("");
+      setNav("all");
+      showToast("보완 완료 · 전체 필기장에 노트가 추가되었습니다.");
+    } catch {
+      showToast("보완 처리 중 오류가 발생했습니다.");
+    }
+  };
+
+  const handleCopy = (text: string) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    showToast("클립보드에 복사되었습니다.");
+  };
+
+  const activeFolder = nav.startsWith("folder:")
+    ? folders.find((f) => f.id === nav.slice(7))
+    : null;
+
+  const headingTitle =
+    nav === "inbox"
+      ? "수집 인박스"
+      : nav === "weave"
+      ? "내용 엮기 스튜디오"
+      : activeFolder
+      ? activeFolder.name
+      : "전체 필기장";
+
+  const headingDesc =
+    nav === "inbox"
+      ? "모바일에서 공유된 항목 중 차단·제한으로 보완이 필요한 릴스 대기열입니다."
+      : nav === "weave"
+      ? "흩어진 릴스 요약들을 서로 연결해 하나의 깊은 인사이트와 앱 기획서로 엮어냅니다."
+      : "각 릴스의 핵심 요약과 서로 연결되는 맥락까지 한눈에 읽고 바로 엮어보는 개인 지식 서재.";
 
   return (
-    <div className="bg-grid-pattern min-h-screen">
-      {/* 상단 글래스 네비게이션 바 */}
-      <nav className="sticky top-0 z-30 border-b border-white/10 bg-[#070913]/75 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5 sm:px-6">
+    <div className="min-h-screen bg-[#F9F7F3] pb-24 lg:pb-0">
+      {/* 상단 글로벌 헤더 */}
+      <header className="glass-header sticky top-0 z-40 border-b border-stone-200/80">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-5 py-3 sm:px-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-fuchsia-500 via-violet-500 to-sky-400 shadow-lg shadow-violet-500/30">
-              <svg
-                className="h-5 w-5 text-white"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2.2}
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"
-                />
-              </svg>
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-display text-lg font-extrabold tracking-tight text-white">
-                  ReelsNote
-                </span>
-                <span className="rounded-md border border-fuchsia-400/30 bg-fuchsia-500/15 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-fuchsia-300 uppercase">
-                  AI Studio
-                </span>
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={() => setNav("all")}
+              className="flex items-center gap-2.5"
+            >
+              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#1F4A3F] text-sm font-bold text-white shadow-sm">
+                R
+              </span>
+              <span className="text-[17px] font-bold tracking-tight text-[#181614]">
+                ReelsNote
+              </span>
+            </button>
+            <span className="hidden h-4 w-px bg-stone-300 sm:inline-block" />
+            <span className="hidden text-[13px] font-medium text-[#524D46] sm:inline-block">
+              릴스·쇼츠 AI 지식 서재
+            </span>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
-            <div className="hidden items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-slate-300 sm:flex">
-              <span>노트</span>
-              <span className="font-bold text-white">{notes.length}</span>
-              <span className="mx-1 text-slate-600">·</span>
-              <span>아이디어</span>
-              <span className="font-bold text-amber-300">{ideaCount}</span>
-            </div>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setCmdOpen(true)}
+              className="hidden items-center gap-2 rounded-full border border-stone-300/90 bg-white/90 px-3.5 py-2 text-[13px] text-[#524D46] transition hover:bg-white md:inline-flex"
+            >
+              <IconSearch className="h-4 w-4" />
+              <span>빠른 검색</span>
+              <span className="font-mono-ui rounded-md border border-stone-200 bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-500">
+                ⌘K
+              </span>
+            </button>
 
-            {storage && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/25 bg-emerald-500/10 px-3 py-1.5 font-medium text-emerald-300">
-                <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
-                {storage === "supabase" ? "Supabase Live" : "Local Memory"}
-              </span>
-            )}
-            {lastMode && (
-              <span className="hidden items-center gap-1.5 rounded-full border border-violet-400/30 bg-violet-500/15 px-3 py-1.5 font-medium text-violet-200 md:inline-flex">
-                ✨ {lastMode === "gemini" ? "Gemini 3.5" : "Mock"}
-              </span>
-            )}
+            <button
+              type="button"
+              onClick={() => setShareOpen(true)}
+              className="inline-flex items-center gap-2 rounded-full bg-[#1F4A3F] px-4 py-2 text-[13px] font-semibold text-white shadow-sm transition hover:bg-[#173A31]"
+            >
+              <IconPlus className="h-4 w-4" />
+              <span>새 릴스 담기</span>
+            </button>
           </div>
         </div>
-      </nav>
+      </header>
 
-      <main className="mx-auto max-w-6xl px-4 pt-10 pb-20 sm:px-6">
-        {/* 히어로 헤더 */}
-        <section className="mx-auto mb-8 max-w-3xl text-center">
-          <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3.5 py-1 text-xs font-medium text-slate-300 backdrop-blur">
-            <span className="inline-block h-1.5 w-1.5 rounded-full bg-gradient-to-r from-fuchsia-400 to-sky-400" />
-            Shorts 멀티모달 영상 분석 · MCP 에이전트 지식 연동
-          </div>
-          <h1 className="font-display text-3xl font-extrabold tracking-tight text-white sm:text-5xl sm:leading-[1.15]">
-            흘려보낸 릴스·쇼츠를{" "}
-            <span className="bg-gradient-to-r from-fuchsia-400 via-violet-300 to-sky-400 bg-clip-text text-transparent">
-              나만의 개발 무기
-            </span>
-            로
-          </h1>
-          <p className="mt-3 text-sm text-slate-400 sm:text-base">
-            링크나 캡션을 던져두면 AI가 장르별 필기 노트와 다음 앱 개발 아이디어로 정리해 드립니다.
-          </p>
-        </section>
-
-        {/* 커맨드 스타일 글래스 입력 카드 */}
-        <section className="relative mx-auto mb-12 max-w-3xl">
-          <div className="pointer-events-none absolute -inset-0.5 rounded-3xl bg-gradient-to-r from-fuchsia-500/40 via-violet-500/40 to-sky-500/40 opacity-60 blur-lg" />
-          <div className="relative rounded-3xl border border-white/15 bg-[#0d1120]/90 p-5 shadow-2xl backdrop-blur-xl sm:p-7">
-            <form onSubmit={handleSubmit} className="space-y-4">
-              {/* URL 입력 바 */}
-              <div>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-xs font-semibold tracking-wide text-slate-300 uppercase">
-                    Shorts / Reels URL
-                  </label>
-                  {detectedPlatform === "youtube_shorts" && (
-                    <span className="rounded-full border border-rose-400/30 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-300">
-                      ▶ YouTube Shorts 감지됨 · 영상 직접 분석 지원
-                    </span>
-                  )}
-                  {detectedPlatform === "instagram_reels" && (
-                    <span className="rounded-full border border-pink-400/30 bg-pink-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-pink-200">
-                      ◎ Instagram Reels 감지됨 · 캡션/파일 함께 첨부 권장
-                    </span>
-                  )}
-                </div>
-                <input
-                  type="url"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  placeholder="유튜브 쇼츠 또는 인스타 릴스 링크를 붙여넣으세요..."
-                  className="w-full rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm text-white placeholder-slate-500 transition outline-none focus:border-violet-400/60 focus:bg-white/[0.07] focus:ring-2 focus:ring-violet-500/20"
-                />
+      {/* 메인 레이아웃 (좌측 리넨 사이드바 + 우측 에디토리얼 캔버스) */}
+      <div className="mx-auto grid min-h-[calc(100vh-64px)] max-w-[1440px] grid-cols-1 lg:grid-cols-12">
+        {/* 좌측 리넨 사이드바 */}
+        <aside className="hidden flex-col border-r border-stone-200/80 bg-[#F2EEE6] px-5 py-7 lg:col-span-3 lg:flex xl:col-span-2">
+          <div className="mb-7 flex items-center gap-3 px-2">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#181614] text-sm font-bold text-stone-50">
+              OW
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-bold text-[#181614]">
+                ReelsNote 서재
               </div>
-
-              {/* 메모/캡션 입력 */}
-              <div>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-xs font-semibold tracking-wide text-slate-300 uppercase">
-                    캡션 · 자막 · 핵심 메모
-                  </label>
-                  <span className="text-[11px] text-slate-500">
-                    유튜브 쇼츠는 비워두셔도 영상을 직접 읽어요
-                  </span>
-                </div>
-                <textarea
-                  rows={3}
-                  value={rawText}
-                  onChange={(e) => setRawText(e.target.value)}
-                  placeholder="릴스 캡션을 붙여넣거나, 기억해 두고 싶은 인사이트를 적어보세요."
-                  className="w-full rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm text-white placeholder-slate-500 transition outline-none focus:border-violet-400/60 focus:bg-white/[0.07] focus:ring-2 focus:ring-violet-500/20"
-                />
-              </div>
-
-              {/* 드래그앤드롭 멀티모달 첨부 */}
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDragging(true);
-                }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setIsDragging(false);
-                  const dropped = e.dataTransfer.files?.[0] ?? null;
-                  applyFile(dropped);
-                }}
-                className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed px-4 py-3 transition ${
-                  isDragging
-                    ? "border-fuchsia-400 bg-fuchsia-500/15"
-                    : "border-white/15 bg-white/[0.02] hover:border-white/25"
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  {filePreviewUrl ? (
-                    <img
-                      src={filePreviewUrl}
-                      alt="미리보기"
-                      className="h-10 w-10 rounded-lg border border-white/15 object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/5 text-slate-400">
-                      <svg
-                        className="h-5 w-5"
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                        strokeWidth={1.8}
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"
-                        />
-                      </svg>
-                    </div>
-                  )}
-                  <div>
-                    <p className="text-xs font-medium text-slate-200">
-                      {selectedFile
-                        ? selectedFile.name
-                        : "릴스 스크린샷이나 짧은 영상(최대 12MB)을 끌어다 놓으세요"}
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      {selectedFile
-                        ? `${(selectedFile.size / 1024 / 1024).toFixed(2)} MB 첨부됨`
-                        : "이미지 속 텍스트(OCR)와 영상 장면을 Gemini가 함께 분석합니다"}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*,video/mp4,video/webm,video/quicktime"
-                    onChange={(e) => applyFile(e.target.files?.[0] ?? null)}
-                    className="hidden"
-                  />
-                  {selectedFile ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedFile(null);
-                        if (fileInputRef.current) fileInputRef.current.value = "";
-                      }}
-                      className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
-                    >
-                      제거
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/10"
-                    >
-                      파일 선택
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {error && (
-                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-200">
-                  {error}
-                </div>
-              )}
-
-              {/* 하단 액션 & 퀵 샘플 */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-slate-500">빠른 테스트:</span>
-                  {QUICK_SAMPLES.map((sample) => (
-                    <button
-                      key={sample.label}
-                      type="button"
-                      onClick={() => setRawText(sample.text)}
-                      className="rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-violet-400/40 hover:bg-violet-500/15 hover:text-white"
-                    >
-                      {sample.label}
-                    </button>
-                  ))}
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-fuchsia-500 via-violet-500 to-indigo-500 px-6 py-2.5 text-sm font-bold text-white shadow-lg shadow-violet-500/30 transition hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {submitting ? (
-                    <>
-                      <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
-                      AI가 분석·필기 중...
-                    </>
-                  ) : (
-                    <>
-                      <span>✨ 필기 노트 만들기</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </section>
-
-        {/* 뷰 스위처 + 필터 + 검색 바 */}
-        <section className="space-y-6">
-          <div className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-md">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              {/* 뷰 모드 탭 */}
-              <div className="inline-flex rounded-xl border border-white/10 bg-[#070913]/80 p-1">
-                <button
-                  type="button"
-                  onClick={() => setViewMode("all")}
-                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-                    viewMode === "all"
-                      ? "bg-white text-slate-950 shadow"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  📚 전체 필기장 ({notes.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode("ideas")}
-                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-                    viewMode === "ideas"
-                      ? "bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 shadow"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  💡 앱 아이디어 뱅크 ({ideaCount})
-                </button>
-              </div>
-
-              {/* 검색 */}
-              <div className="relative w-full sm:w-72">
-                <svg
-                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-500"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-                  />
-                </svg>
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="제목, 태그, 아이디어 검색..."
-                  className="w-full rounded-xl border border-white/10 bg-[#070913]/70 py-2 pr-3 pl-9 text-sm text-white placeholder-slate-500 outline-none focus:border-violet-400/60"
-                />
+              <div className="flex items-center gap-1.5 text-xs text-[#524D46]">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-600" />
+                <span className="truncate">
+                  {storageMode === "supabase" ? "Supabase 동기화" : "로컬 세션 모드"}
+                </span>
               </div>
             </div>
+          </div>
 
-            {/* 카테고리 필터 */}
-            <div className="flex flex-wrap gap-2">
+          <nav className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => setNav("all")}
+              className={`flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-[14.5px] transition ${
+                nav === "all"
+                  ? "bg-white font-bold text-[#181614] shadow-sm"
+                  : "font-medium text-[#524D46] hover:bg-black/5"
+              }`}
+            >
+              <span className="flex items-center gap-3">
+                <IconBookOpen className="h-4 w-4 text-stone-500" />
+                <span>전체 필기장</span>
+              </span>
+              <span className="font-mono-ui text-xs text-stone-400">
+                {notes.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNav("weave")}
+              className={`flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-[14.5px] transition ${
+                nav === "weave"
+                  ? "bg-white font-bold text-[#181614] shadow-sm"
+                  : "font-medium text-[#524D46] hover:bg-black/5"
+              }`}
+            >
+              <span className="flex items-center gap-3">
+                <IconGitMerge className="h-4 w-4 text-[#1F4A3F]" />
+                <span>내용 엮기</span>
+              </span>
+              <span className="font-mono-ui rounded-full bg-[#E6F0EC] px-2 py-0.5 text-[11px] font-bold text-[#1F4A3F]">
+                {selectedIds.size}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNav("inbox")}
+              className={`flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-[14.5px] transition ${
+                nav === "inbox"
+                  ? "bg-white font-bold text-[#181614] shadow-sm"
+                  : "font-medium text-[#524D46] hover:bg-black/5"
+              }`}
+            >
+              <span className="flex items-center gap-3">
+                <IconInbox className="h-4 w-4 text-stone-500" />
+                <span>수집 인박스</span>
+              </span>
+              {jobs.length > 0 ? (
+                <span className="font-mono-ui flex h-5 min-w-5 items-center justify-center rounded-full bg-[#A85316] px-1.5 text-[11px] font-bold text-white">
+                  {jobs.length}
+                </span>
+              ) : (
+                <span className="font-mono-ui text-xs text-stone-400">0</span>
+              )}
+            </button>
+          </nav>
+
+          {/* 내 폴더 */}
+          <div className="mt-8">
+            <div className="mb-2.5 flex items-center justify-between px-3 text-[11px] font-bold tracking-wider text-[#8A8277] uppercase">
+              <span>내 폴더</span>
               <button
                 type="button"
-                onClick={() => setSelectedCategory("all")}
-                className={`rounded-full border px-3.5 py-1 text-xs font-semibold transition ${
-                  selectedCategory === "all"
-                    ? "border-white/40 bg-white/15 text-white"
-                    : "border-white/10 bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-slate-200"
-                }`}
+                onClick={() => setAddingFolder((p) => !p)}
+                title="새 폴더 추가"
+                className="rounded p-1 hover:bg-black/5"
               >
-                전체
+                <IconPlus className="h-4 w-4 text-stone-500" />
               </button>
-              {NOTE_CATEGORIES.map((cat: NoteCategory) => {
-                const style = CATEGORY_STYLES[cat];
-                const isActive = selectedCategory === cat;
+            </div>
+
+            {addingFolder && (
+              <form onSubmit={handleCreateFolder} className="mb-2.5 px-1">
+                <input
+                  type="text"
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  placeholder="폴더 이름 + Enter"
+                  autoFocus
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs text-[#181614] outline-none focus:border-[#1F4A3F]"
+                />
+              </form>
+            )}
+
+            <div className="space-y-1">
+              {folders.map((folder) => {
+                const count = notes.filter((n) => n.folderId === folder.id).length;
+                const active = nav === `folder:${folder.id}`;
                 return (
                   <button
-                    key={cat}
+                    key={folder.id}
                     type="button"
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-semibold transition ${
-                      isActive
-                        ? `${style.active} shadow-md`
-                        : "border-white/10 bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-slate-200"
+                    onClick={() => setNav(`folder:${folder.id}`)}
+                    className={`flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-[14px] transition ${
+                      active
+                        ? "bg-white font-bold text-[#181614] shadow-sm"
+                        : "font-medium text-[#524D46] hover:bg-black/5"
                     }`}
                   >
-                    <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
-                    {CATEGORY_LABELS[cat]}
+                    <span className="flex items-center gap-3 truncate">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: folder.color }}
+                      />
+                      <span className="truncate">{folder.name}</span>
+                    </span>
+                    <span className="font-mono-ui text-xs text-stone-400">
+                      {count}
+                    </span>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          {/* 노트 그리드 */}
-          {loading ? (
-            <div className="grid gap-5 md:grid-cols-2">
-              {[1, 2].map((skeleton) => (
-                <div
-                  key={skeleton}
-                  className="h-64 animate-pulse rounded-3xl border border-white/10 bg-white/[0.03] p-6"
-                />
-              ))}
-            </div>
-          ) : visibleNotes.length === 0 ? (
-            <div className="rounded-3xl border border-dashed border-white/15 bg-white/[0.02] p-14 text-center">
-              <p className="text-base font-semibold text-slate-200">
-                아직 보관된 필기 노트가 없어요
-              </p>
-              <p className="mt-1.5 text-sm text-slate-500">
-                위 입력창에 유튜브 쇼츠 링크를 넣거나 &lsquo;빠른 테스트&rsquo; 버튼으로 첫 노트를 만들어 보세요!
-              </p>
-            </div>
-          ) : (
-            <div className="grid gap-5 md:grid-cols-2">
-              {visibleNotes.map((note) => {
-                const catStyle = CATEGORY_STYLES[note.category];
-                return (
-                  <article
-                    key={note.id}
-                    className="group relative flex flex-col rounded-3xl border border-white/10 bg-[#0d1120]/80 p-5 shadow-xl transition duration-200 hover:-translate-y-0.5 hover:border-violet-400/35 hover:shadow-violet-500/10"
-                  >
-                    {/* 상단 메타 바 */}
-                    <div className="mb-3 flex flex-wrap items-center gap-2">
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${catStyle.badge}`}
-                      >
-                        <span className={`h-1.5 w-1.5 rounded-full ${catStyle.dot}`} />
-                        {CATEGORY_LABELS[note.category]}
-                      </span>
-                      <PlatformPill platform={note.sourcePlatform} />
-                      <span className="ml-auto text-[11px] text-slate-500">
-                        {formatRelativeTime(note.createdAt)}
-                      </span>
-                    </div>
-
-                    {/* 제목 & 요약 */}
-                    <h2
-                      onClick={() => setActiveNote(note)}
-                      className="cursor-pointer font-display text-lg font-bold tracking-tight text-white transition group-hover:text-fuchsia-200"
-                    >
-                      {note.title}
-                    </h2>
-                    <p className="mt-1.5 text-sm leading-relaxed text-slate-400">
-                      {note.summary}
-                    </p>
-
-                    {/* 앱 개발 아이디어 훅 강조 박스 */}
-                    {note.appIdeaHook && (
-                      <div className="mt-4 rounded-2xl border border-amber-400/25 bg-gradient-to-br from-amber-500/10 via-orange-500/5 to-transparent p-3.5">
-                        <div className="mb-1 flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-amber-300 uppercase">
-                          <span>💡</span>
-                          <span>App Idea Hook</span>
-                        </div>
-                        <p className="text-xs leading-relaxed text-amber-100/90">
-                          {note.appIdeaHook}
-                        </p>
-                      </div>
-                    )}
-
-                    {/* 마크다운 본문 미리보기 (전체 필기장 모드) */}
-                    {viewMode === "all" && (
-                      <div className="relative mt-4 max-h-48 overflow-hidden rounded-2xl border border-white/[0.06] bg-white/[0.02] p-4">
-                        <MarkdownView content={note.markdownContent} compact />
-                        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#0d1120] to-transparent" />
-                      </div>
-                    )}
-
-                    {/* 태그 */}
-                    {note.tags.length > 0 && (
-                      <div className="mt-4 flex flex-wrap gap-1.5">
-                        {note.tags.map((tag) => (
-                          <span
-                            key={tag}
-                            className="rounded-lg border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[11px] text-slate-400"
-                          >
-                            #{tag}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* 하단 액션 바 */}
-                    <div className="mt-auto flex items-center justify-between border-t border-white/10 pt-3.5 mt-4 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setActiveNote(note)}
-                        className="font-semibold text-violet-300 transition hover:text-fuchsia-300"
-                      >
-                        전문 보기 →
-                      </button>
-
-                      <div className="flex items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={() => handleCopyMarkdown(note)}
-                          className="text-slate-400 transition hover:text-white"
-                        >
-                          {copiedId === note.id ? "✓ 복사됨" : "MD 복사"}
-                        </button>
-                        {note.sourceUrl && (
-                          <a
-                            href={note.sourceUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-slate-400 transition hover:text-sky-300"
-                          >
-                            원본 ↗
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          disabled={deletingId === note.id}
-                          onClick={() => handleDelete(note.id)}
-                          className="text-slate-500 transition hover:text-rose-400 disabled:opacity-50"
-                        >
-                          {deletingId === note.id ? "삭제 중" : "삭제"}
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      </main>
-
-      {/* 노트 전문 리더 모달 */}
-      {activeNote && (
-        <div
-          onClick={() => setActiveNote(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-white/15 bg-[#0e1324] p-6 shadow-2xl sm:p-8"
-          >
-            <div className="mb-4 flex items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${CATEGORY_STYLES[activeNote.category].badge}`}
-                >
-                  {CATEGORY_LABELS[activeNote.category]}
+          {/* 하단 MCP 안내 */}
+          <div className="mt-auto pt-8">
+            <div className="rounded-2xl border border-stone-200/80 bg-white/85 p-4 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-2 font-bold text-[#181614]">
+                  <IconTerminal className="h-4 w-4 text-[#1F4A3F]" />
+                  <span>MCP 서버 준비됨</span>
                 </span>
-                <PlatformPill platform={activeNote.sourcePlatform} />
-                <span className="text-xs text-slate-500">
-                  {formatRelativeTime(activeNote.createdAt)}
-                </span>
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveNote(null)}
-                className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300 hover:bg-white/10"
-              >
-                닫기 ✕
-              </button>
-            </div>
-
-            <h2 className="font-display text-2xl font-extrabold text-white">
-              {activeNote.title}
-            </h2>
-            <p className="mt-2 text-sm leading-relaxed text-slate-300">
-              {activeNote.summary}
-            </p>
-
-            {activeNote.appIdeaHook && (
-              <div className="mt-5 rounded-2xl border border-amber-400/30 bg-gradient-to-br from-amber-500/15 to-orange-500/5 p-4">
-                <div className="mb-1 text-xs font-bold tracking-wide text-amber-300 uppercase">
-                  💡 App Idea Hook
-                </div>
-                <p className="text-sm leading-relaxed text-amber-100">
-                  {activeNote.appIdeaHook}
-                </p>
-              </div>
-            )}
-
-            <div className="mt-6 rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-              <MarkdownView content={activeNote.markdownContent} />
-            </div>
-
-            <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4 text-xs">
-              <div className="flex flex-wrap gap-1.5">
-                {activeNote.tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-slate-300"
-                  >
-                    #{tag}
-                  </span>
-                ))}
-              </div>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => handleCopyMarkdown(activeNote)}
-                  className="rounded-lg border border-violet-400/30 bg-violet-500/15 px-3 py-1.5 font-semibold text-violet-200 hover:bg-violet-500/25"
-                >
-                  {copiedId === activeNote.id ? "✓ 복사 완료" : "마크다운 복사"}
-                </button>
-                {activeNote.sourceUrl && (
-                  <a
-                    href={activeNote.sourceUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 font-semibold text-slate-200 hover:bg-white/10"
-                  >
-                    원본 영상 열기 ↗
-                  </a>
-                )}
-              </div>
+              <p className="mt-2 text-xs leading-relaxed text-[#524D46]">
+                저장된 {notes.length}개 필기를 IDE·AI 에이전트에서 바로 검색할 수 있습니다.
+              </p>
             </div>
           </div>
+        </aside>
+
+        {/* 우측 메인 캔버스 */}
+        <main className="canvas-grain px-5 py-8 sm:px-9 lg:col-span-9 xl:col-span-10">
+          <header className="mb-7">
+            <h1 className="font-editorial text-3xl font-bold text-[#181614] sm:text-[36px]">
+              {headingTitle}
+            </h1>
+            <p className="mt-1.5 text-[15px] text-[#524D46]">{headingDesc}</p>
+          </header>
+
+          {nav === "inbox" ? (
+            jobs.length === 0 ? (
+              <div className="paper-surface rounded-3xl p-14 text-center">
+                <p className="text-base font-medium text-[#524D46]">
+                  보완 대기 중인 항목이 없습니다. 모든 공유 릴스가 깔끔하게 정리되었습니다.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {jobs.map((job) => (
+                  <div key={job.id} className="paper-surface rounded-3xl p-6">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="flex items-start gap-4">
+                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#FCF3E8] text-[#A85316]">
+                          <IconAlertCircle className="h-6 w-6" />
+                        </div>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono-ui text-sm font-bold text-[#181614]">
+                              {job.sourceUrl || "공유된 릴스 항목"}
+                            </span>
+                            <span className="text-xs text-stone-400">
+                              · {formatRelativeDate(job.createdAt)}
+                            </span>
+                          </div>
+                          <p className="mt-1.5 text-[14px] leading-relaxed text-[#524D46]">
+                            {job.errorReason}
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setResolvingJobId(resolvingJobId === job.id ? null : job.id)
+                        }
+                        className="inline-flex items-center gap-2 rounded-2xl bg-[#1F4A3F] px-4 py-2.5 text-[13px] font-semibold text-white transition hover:bg-[#173A31]"
+                      >
+                        <IconImagePlus className="h-4 w-4" />
+                        <span>캡션·메모 보완하기</span>
+                      </button>
+                    </div>
+
+                    {resolvingJobId === job.id && (
+                      <div className="mt-4 border-t border-stone-200 pt-4">
+                        <textarea
+                          rows={3}
+                          value={resolveMemo}
+                          onChange={(e) => setResolveMemo(e.target.value)}
+                          placeholder="릴스 캡션이나 영상 속 핵심 내용을 붙여넣으면 환각 없이 필기 노트로 변환됩니다..."
+                          className="w-full rounded-2xl border border-stone-300 bg-[#FAF8F4] p-3.5 text-sm text-[#181614] outline-none focus:border-[#1F4A3F]"
+                        />
+                        <div className="mt-2.5 flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setResolvingJobId(null)}
+                            className="rounded-full px-4 py-2 text-xs font-medium text-stone-500 hover:bg-stone-100"
+                          >
+                            취소
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleResolveJob(job.id)}
+                            className="rounded-full bg-[#1F4A3F] px-5 py-2 text-xs font-semibold text-white hover:bg-[#173A31]"
+                          >
+                            필기 노트로 완성
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )
+          ) : (
+            <>
+              {/* 실시간 내용 엮기 보드 */}
+              <LiveWeaveBoard
+                selectedNotes={selectedNotes}
+                aiSynthesis={aiSynthesis}
+                synthesizing={synthesizing}
+                onRunAiWeave={handleRunAiWeave}
+                onClearSelection={() => {
+                  setSelectedIds(new Set());
+                  setAiSynthesis(null);
+                }}
+                onAutoPickTwo={() => {
+                  if (notes.length < 2) {
+                    showToast("먼저 릴스 노트를 2개 이상 담아주세요.");
+                    setShareOpen(true);
+                    return;
+                  }
+                  setAiSynthesis(null);
+                  setSelectedIds(new Set([notes[0].id, notes[1].id]));
+                }}
+                onOpenNote={(n) => setActiveNote(n)}
+                onCopyText={handleCopy}
+              />
+
+              {/* 필터 & 뷰 밀도 전환 툴바 */}
+              <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter("all")}
+                    className={`rounded-full px-4 py-2 text-[13px] font-semibold transition ${
+                      categoryFilter === "all"
+                        ? "bg-[#181614] text-white"
+                        : "bg-[#F2EEE6] text-[#524D46] hover:bg-[#E8E1D4]"
+                    }`}
+                  >
+                    전체
+                  </button>
+                  {NOTE_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategoryFilter(cat)}
+                      className={`rounded-full px-4 py-2 text-[13px] font-semibold transition ${
+                        categoryFilter === cat
+                          ? "bg-[#181614] text-white"
+                          : "bg-[#F2EEE6] text-[#524D46] hover:bg-[#E8E1D4]"
+                      }`}
+                    >
+                      {CATEGORY_LABELS[cat]}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex items-center rounded-full bg-[#F2EEE6] p-1 text-xs">
+                    {(
+                      [
+                        ["all", "전체"],
+                        ["instagram_reels", "Reels"],
+                        ["youtube_shorts", "Shorts"],
+                      ] as const
+                    ).map(([val, lbl]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setPlatformFilter(val)}
+                        className={`rounded-full px-3 py-1 font-semibold transition ${
+                          platformFilter === val
+                            ? "bg-white text-[#181614] shadow-sm"
+                            : "text-[#524D46] hover:text-[#181614]"
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center rounded-full bg-[#F2EEE6] p-1">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("grid")}
+                      title="대형 카드 뷰"
+                      className={`rounded-full p-1.5 transition ${
+                        viewMode === "grid"
+                          ? "bg-white text-[#181614] shadow-sm"
+                          : "text-stone-500"
+                      }`}
+                    >
+                      <IconLayoutGrid className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("list")}
+                      title="리스트 뷰"
+                      className={`rounded-full p-1.5 transition ${
+                        viewMode === "list"
+                          ? "bg-white text-[#181614] shadow-sm"
+                          : "text-stone-500"
+                      }`}
+                    >
+                      <IconList className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="relative w-52 sm:w-64">
+                    <IconSearch className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-stone-400" />
+                    <input
+                      type="search"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="키워드·의미 검색..."
+                      className="w-full rounded-full border border-stone-300/90 bg-white py-2 pr-4 pl-10 text-[13px] text-[#181614] placeholder-stone-400 outline-none focus:border-[#1F4A3F]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 노트 카드 / 리스트 */}
+              {loading ? (
+                <div className="grid gap-6 xl:grid-cols-2">
+                  {[1, 2].map((i) => (
+                    <div
+                      key={i}
+                      className="paper-surface h-72 animate-pulse rounded-[26px] p-7"
+                    />
+                  ))}
+                </div>
+              ) : filteredNotes.length === 0 ? (
+                <div className="paper-surface rounded-3xl p-14 text-center">
+                  <p className="font-editorial text-xl font-bold text-[#181614]">
+                    아직 담긴 릴스 필기 노트가 없습니다
+                  </p>
+                  <p className="mt-2 text-sm text-[#524D46]">
+                    우측 상단의 &apos;새 릴스 담기&apos;를 눌러 첫 유튜브 쇼츠나 인스타 릴스를 정리해 보세요.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShareOpen(true)}
+                    className="mt-5 inline-flex items-center gap-2 rounded-full bg-[#1F4A3F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#173A31]"
+                  >
+                    <IconPlus className="h-4 w-4" />
+                    <span>첫 릴스 노트 만들기</span>
+                  </button>
+                </div>
+              ) : viewMode === "list" ? (
+                <div className="overflow-hidden rounded-3xl border border-stone-200/90 bg-white">
+                  {filteredNotes.map((note, idx) => {
+                    const folder = folders.find((f) => f.id === note.folderId);
+                    const checked = selectedIds.has(note.id);
+                    return (
+                      <div
+                        key={note.id}
+                        onClick={() => setActiveNote(note)}
+                        className={`group flex cursor-pointer items-center justify-between gap-5 px-6 py-5 transition hover:bg-[#FAF8F4] ${
+                          idx > 0 ? "border-t border-stone-200/80" : ""
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-4">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleSelect(note.id);
+                            }}
+                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border transition ${
+                              checked
+                                ? "border-[#1F4A3F] bg-[#1F4A3F] text-white"
+                                : "border-stone-300 bg-white text-transparent group-hover:border-stone-500"
+                            }`}
+                          >
+                            <IconCheck className="h-3.5 w-3.5" />
+                          </button>
+                          <div
+                            className={`reel-cover-${note.category} flex h-14 w-10 shrink-0 items-center justify-center rounded-xl text-white`}
+                          >
+                            <IconPlay className="h-3.5 w-3.5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-editorial truncate text-[17px] font-bold text-[#181614]">
+                              {note.title}
+                            </div>
+                            <div className="mt-1 truncate text-[13.5px] text-[#524D46]">
+                              {note.summary}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="hidden shrink-0 items-center gap-4 text-[13px] text-stone-400 md:flex">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-[#524D46]">
+                            <span
+                              className="h-2.5 w-2.5 rounded-full"
+                              style={{ backgroundColor: folder?.color ?? "#A8A29E" }}
+                            />
+                            <span>{folder?.name ?? "미분류"}</span>
+                          </span>
+                          <span>{formatRelativeDate(note.createdAt)}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="grid gap-6 xl:grid-cols-2">
+                  {filteredNotes.map((note) => {
+                    const folder = folders.find((f) => f.id === note.folderId);
+                    const checked = selectedIds.has(note.id);
+                    const previewBullets = extractPreviewBullets(note.markdownContent, 2);
+                    const related = findRelatedNotes(note, notes, 1);
+                    const firstRel = related[0];
+
+                    return (
+                      <article
+                        key={note.id}
+                        onClick={() => setActiveNote(note)}
+                        className={`paper-surface ${
+                          checked ? "paper-surface-selected" : ""
+                        } group relative flex cursor-pointer flex-col rounded-[26px] p-6 sm:p-7`}
+                      >
+                        <div className="flex gap-5">
+                          {/* 대형 9:16 릴스 커버 프레임 */}
+                          <div
+                            className={`reel-cover-${note.category} relative flex h-[152px] w-[104px] shrink-0 flex-col justify-between overflow-hidden rounded-2xl p-2.5 text-white shadow-md`}
+                          >
+                            <span className="self-start rounded-md bg-black/40 px-2 py-0.5 text-[10.5px] font-semibold backdrop-blur-sm">
+                              {note.sourcePlatform === "youtube_shorts"
+                                ? "Shorts"
+                                : note.sourcePlatform === "instagram_reels"
+                                ? "Reels"
+                                : "Note"}
+                            </span>
+                            <div className="space-y-1.5">
+                              <div className="line-clamp-3 text-[10.5px] font-medium leading-snug text-white/90">
+                                {note.title}
+                              </div>
+                              <div className="flex items-center justify-between pt-0.5">
+                                <IconPlay className="h-3.5 w-3.5" />
+                                <span className="font-mono-ui text-[10px] opacity-90">
+                                  {CATEGORY_LABELS[note.category]}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* 볼드 타이틀 + 핵심 요약 */}
+                          <div className="min-w-0 flex-1">
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[#524D46]">
+                                <span className="rounded-full bg-[#E6F0EC] px-2.5 py-0.5 font-bold text-[#1F4A3F]">
+                                  {CATEGORY_LABELS[note.category]}
+                                </span>
+                                <span>{PLATFORM_LABELS[note.sourcePlatform]}</span>
+                                <span>·</span>
+                                <span>{formatRelativeDate(note.createdAt)}</span>
+                              </div>
+
+                              <button
+                                type="button"
+                                title="내용 엮기 선택"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleSelect(note.id);
+                                }}
+                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 transition ${
+                                  checked
+                                    ? "border-[#1F4A3F] bg-[#1F4A3F] text-white"
+                                    : "border-stone-300 bg-white text-transparent hover:border-stone-600"
+                                }`}
+                              >
+                                <IconCheck className="h-4 w-4" />
+                              </button>
+                            </div>
+
+                            <h3 className="font-editorial text-[20px] font-bold leading-snug text-[#181614] transition group-hover:text-[#1F4A3F]">
+                              {note.title}
+                            </h3>
+                            <p className="mt-2.5 text-[14.5px] leading-relaxed text-[#524D46]">
+                              {note.summary}
+                            </p>
+                          </div>
+                        </div>
+
+                        {/* 핵심 필기 요약 미리보기 */}
+                        {previewBullets.length > 0 && (
+                          <div className="mt-5 rounded-2xl border border-stone-200/80 bg-[#FAF8F4] px-4 py-3.5">
+                            <div className="mb-2 text-[11px] font-bold tracking-wider text-[#8A8277] uppercase">
+                              핵심 필기 요약
+                            </div>
+                            <ul className="space-y-1.5 text-[13.5px] leading-relaxed text-[#36322D]">
+                              {previewBullets.map((pt, idx) => (
+                                <li key={idx} className="flex items-start gap-2.5">
+                                  <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#1F4A3F]" />
+                                  <span>{pt}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {/* App Idea Hook */}
+                        {note.appIdeaHook && (
+                          <div className="mt-3.5 flex items-start gap-2.5 rounded-2xl border-l-[3px] border-[#A85316] bg-[#FCF3E8] px-4 py-3 text-[13.5px] leading-relaxed text-[#583114]">
+                            <IconLightbulb className="mt-0.5 h-4 w-4 shrink-0 text-[#A85316]" />
+                            <span>{note.appIdeaHook}</span>
+                          </div>
+                        )}
+
+                        {/* 연결된 릴스 바 ("함께 엮어보기") */}
+                        {firstRel && (
+                          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#1F4A3F]/15 bg-[#E6F0EC]/45 px-4 py-3 text-[13px]">
+                            <div className="flex min-w-0 items-center gap-2 text-[#36322D]">
+                              <IconGitMerge className="h-4 w-4 shrink-0 text-[#1F4A3F]" />
+                              <span className="truncate">
+                                <strong className="text-[#181614]">
+                                  {firstRel.note.title.slice(0, 22)}
+                                </strong>
+                                와 연결 · {firstRel.bridge}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleWeavePair(note.id, firstRel.note.id);
+                              }}
+                              className="shrink-0 rounded-full bg-[#1F4A3F] px-3 py-1 text-xs font-bold text-white transition hover:bg-[#173A31]"
+                            >
+                              함께 엮어보기
+                            </button>
+                          </div>
+                        )}
+
+                        {/* 하단 메타 */}
+                        <div className="mt-4 flex items-center justify-between border-t border-stone-200/80 pt-3.5 text-[13px] text-[#524D46]">
+                          <span className="inline-flex items-center gap-2 font-semibold">
+                            <span
+                              className="h-2.5 w-2.5 rounded-full"
+                              style={{ backgroundColor: folder?.color ?? "#A8A29E" }}
+                            />
+                            <span>{folder?.name ?? "미분류"}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-semibold text-[#1F4A3F]">
+                            <span>전체 필기 열기</span>
+                            <IconArrowUpRight className="h-4 w-4" />
+                          </span>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* 모바일 하단 플로팅 글래스 독 */}
+      <nav className="glass-dock fixed right-4 bottom-4 left-4 z-40 grid grid-cols-4 rounded-2xl px-2 py-2 text-[11px] font-semibold lg:hidden">
+        <button
+          type="button"
+          onClick={() => setNav("all")}
+          className={`flex flex-col items-center gap-1 rounded-xl py-1 ${
+            nav === "all" ? "font-bold text-[#1F4A3F]" : "text-stone-400"
+          }`}
+        >
+          <IconBookOpen className="h-4 w-4" />
+          <span>필기장</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setNav("weave")}
+          className={`flex flex-col items-center gap-1 rounded-xl py-1 ${
+            nav === "weave" ? "font-bold text-[#1F4A3F]" : "text-stone-400"
+          }`}
+        >
+          <IconGitMerge className="h-4 w-4" />
+          <span>엮기 ({selectedIds.size})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setNav("inbox")}
+          className={`relative flex flex-col items-center gap-1 rounded-xl py-1 ${
+            nav === "inbox" ? "font-bold text-[#1F4A3F]" : "text-stone-400"
+          }`}
+        >
+          <IconInbox className="h-4 w-4" />
+          <span>인박스</span>
+          {jobs.length > 0 && (
+            <span className="absolute top-0.5 right-6 h-2 w-2 rounded-full bg-[#A85316]" />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setShareOpen(true)}
+          className="flex flex-col items-center gap-1 rounded-xl py-1 text-[#1F4A3F]"
+        >
+          <IconPlus className="h-4 w-4" />
+          <span>담기</span>
+        </button>
+      </nav>
+
+      {/* 2단 마지널리아 리더 */}
+      <NoteReaderDrawer
+        note={activeNote}
+        folders={folders}
+        related={activeNote ? findRelatedNotes(activeNote, notes, 2) : []}
+        isSelected={activeNote ? selectedIds.has(activeNote.id) : false}
+        onClose={() => setActiveNote(null)}
+        onToggleSelect={toggleSelect}
+        onMoveFolder={handleMoveFolder}
+        onSaveMemo={handleSaveMemo}
+        onJumpNote={(n) => setActiveNote(n)}
+        onWeavePair={handleWeavePair}
+        onDelete={handleDeleteNote}
+        onCopy={handleCopy}
+      />
+
+      {/* 새 릴스 담기 모달 */}
+      <ShareModal
+        open={shareOpen}
+        folders={folders}
+        onClose={() => setShareOpen(false)}
+        onNoteCreated={(created) => {
+          setNotes((prev) => [created, ...prev]);
+          setNav("all");
+          showToast("AI 필기 노트가 서재에 저장되었습니다.");
+        }}
+        onJobQueued={(job) => {
+          setJobs((prev) => [job, ...prev]);
+          setNav("inbox");
+          showToast("인스타 제한 감지 · 환각 없이 인박스에 안전 적재되었습니다.");
+        }}
+      />
+
+      {/* ⌘K 커맨드 팔레트 */}
+      <CommandPalette
+        open={cmdOpen}
+        notes={notes}
+        folders={folders}
+        onClose={() => setCmdOpen(false)}
+        onSelectNote={(n) => setActiveNote(n)}
+        onSelectFolder={(fid) => setNav(`folder:${fid}`)}
+      />
+
+      {/* 토스트 */}
+      {toastMsg && (
+        <div className="fixed top-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#181614] px-5 py-2.5 text-[13px] font-medium text-stone-50 shadow-xl">
+          {toastMsg}
         </div>
       )}
     </div>

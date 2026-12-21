@@ -4,112 +4,132 @@ import React from "react";
 
 interface MarkdownViewProps {
   content: string;
-  compact?: boolean;
+  highlightedKeys?: Set<string>;
+  onToggleHighlight?: (key: string) => void;
+  checkedKeys?: Set<string>;
+  onToggleCheck?: (key: string) => void;
 }
 
 function renderInline(text: string): React.ReactNode[] {
-  const tokens = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
-  return tokens.map((token, idx) => {
-    if (token.startsWith("`") && token.endsWith("`") && token.length >= 2) {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**")) {
       return (
-        <code
-          key={idx}
-          className="rounded-md border border-indigo-400/20 bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[0.82em] text-indigo-200"
-        >
-          {token.slice(1, -1)}
-        </code>
-      );
-    }
-    if (token.startsWith("**") && token.endsWith("**") && token.length >= 4) {
-      return (
-        <strong key={idx} className="font-semibold text-white">
-          {token.slice(2, -2)}
+        <strong key={idx} className="font-semibold text-[#181614]">
+          {part.slice(2, -2)}
         </strong>
       );
     }
-    return <React.Fragment key={idx}>{token}</React.Fragment>;
+    if (part.startsWith("`") && part.endsWith("`")) {
+      return (
+        <code
+          key={idx}
+          className="font-mono-ui rounded-md border border-stone-200 bg-[#F2EEE6] px-1.5 py-0.5 text-[0.86em] text-[#1F4A3F]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
   });
 }
 
-export function MarkdownView({ content, compact = false }: MarkdownViewProps) {
+export function MarkdownView({
+  content,
+  highlightedKeys,
+  onToggleHighlight,
+  checkedKeys,
+  onToggleCheck,
+}: MarkdownViewProps) {
   const lines = content.split(/\r?\n/);
 
   return (
-    <div className={compact ? "space-y-1.5 text-[13px] leading-relaxed text-slate-300" : "space-y-2.5 text-sm leading-relaxed text-slate-200"}>
-      {lines.map((rawLine, index) => {
+    <div className="space-y-3 text-[15.5px] leading-8 text-[#36322D]">
+      {lines.map((rawLine, idx) => {
         const line = rawLine.trim();
-        if (!line) {
-          return <div key={index} className={compact ? "h-1" : "h-2"} />;
-        }
+        if (!line) return <div key={idx} className="h-1" />;
 
         if (line.startsWith("### ")) {
           return (
             <h4
-              key={index}
-              className="pt-1.5 text-xs font-bold tracking-wide text-fuchsia-300 uppercase"
+              key={idx}
+              className="pt-3 text-[14px] font-bold tracking-wide text-[#524D46] uppercase"
             >
-              {renderInline(line.slice(4))}
+              {line.slice(4)}
             </h4>
           );
         }
 
         if (line.startsWith("## ") || line.startsWith("# ")) {
-          const text = line.replace(/^#{1,2}\s+/, "");
+          const title = line.replace(/^#+\s+/, "");
           return (
             <h3
-              key={index}
-              className="flex items-center gap-2 pt-2 text-sm font-bold text-white"
+              key={idx}
+              className="pt-4 text-xs font-bold tracking-wider text-[#8A8277] uppercase"
             >
-              <span className="h-3.5 w-1 rounded-full bg-gradient-to-b from-fuchsia-400 to-indigo-400" />
-              {renderInline(text)}
+              {title}
             </h3>
           );
         }
 
-        const checkMatch = line.match(/^[-*]\s+\[([ xX])\]\s+(.*)$/);
+        const checkMatch = line.match(/^[-*]\s+\[([ xX])\]\s+(.+)$/);
         if (checkMatch) {
-          const checked = checkMatch[1].toLowerCase() === "x";
+          const itemKey = `chk-${idx}`;
+          const isChecked = checkedKeys
+            ? checkedKeys.has(itemKey)
+            : checkMatch[1].toLowerCase() === "x";
           return (
-            <div key={index} className="flex items-start gap-2 pl-1">
+            <button
+              key={idx}
+              type="button"
+              onClick={() => onToggleCheck?.(itemKey)}
+              className="flex w-full items-start gap-3 rounded-2xl border border-stone-200/80 bg-white px-4 py-3 text-left text-[14.5px] transition hover:bg-stone-50"
+            >
               <span
-                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] ${
-                  checked
-                    ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-300"
-                    : "border-slate-600 bg-slate-800/80 text-transparent"
+                className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border text-xs transition ${
+                  isChecked
+                    ? "border-[#1F4A3F] bg-[#1F4A3F] text-white"
+                    : "border-stone-300 bg-white text-transparent"
                 }`}
               >
                 ✓
               </span>
-              <span className={checked ? "text-slate-400 line-through" : "text-slate-200"}>
+              <span className={isChecked ? "text-stone-400 line-through" : "text-[#181614]"}>
                 {renderInline(checkMatch[2])}
               </span>
-            </div>
+            </button>
           );
         }
 
-        if (line.startsWith("- ") || line.startsWith("* ")) {
+        const bulletMatch = line.match(/^(?:[-*]|\d+\.)\s+(.+)$/);
+        if (bulletMatch) {
+          const hlKey = `hl-${idx}`;
+          const isHighlighted = highlightedKeys?.has(hlKey) ?? false;
           return (
-            <div key={index} className="flex items-start gap-2 pl-1">
-              <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400/80" />
-              <span>{renderInline(line.slice(2))}</span>
-            </div>
-          );
-        }
-
-        const numMatch = line.match(/^(\d+)\.\s+(.*)$/);
-        if (numMatch) {
-          return (
-            <div key={index} className="flex items-start gap-2 pl-1">
-              <span className="font-mono text-xs font-semibold text-fuchsia-300">
-                {numMatch[1]}.
-              </span>
-              <span>{renderInline(numMatch[2])}</span>
+            <div key={idx} className="flex items-start gap-3">
+              <span className="mt-3 h-2 w-2 shrink-0 rounded-full bg-[#1F4A3F]" />
+              <button
+                type="button"
+                onClick={() => onToggleHighlight?.(hlKey)}
+                className="text-left transition hover:text-[#181614]"
+                title="클릭하여 형광펜 하이라이트"
+              >
+                <span
+                  className={
+                    isHighlighted
+                      ? "rounded-md bg-[#FBF0C4] px-1.5 py-0.5 font-medium text-[#181614]"
+                      : ""
+                  }
+                >
+                  {renderInline(bulletMatch[1])}
+                </span>
+              </button>
             </div>
           );
         }
 
         return (
-          <p key={index} className="text-slate-300">
+          <p key={idx} className="leading-8 text-[#36322D]">
             {renderInline(line)}
           </p>
         );
