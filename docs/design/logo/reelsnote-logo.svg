@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- ReelsNote 로고 (Clean Cream Studio Mark): 9:16 릴스 프레임(딥 포레스트)과 구조화 필기 노트(아이보리·오커)의 결합 -->
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="#FAF7F0" stroke="#E2DACB" stroke-width="10"/>
+
+  <!-- 좌측 9:16 릴스·쇼츠 프레임 -->
+  <rect x="180" y="196" width="332" height="632" rx="76" fill="#1F4A3F"/>
+  <!-- 프레임 내부 재생 심볼 (따뜻한 앰버 골드) -->
+  <path d="M304 428 C304 406 328 393 347 405 L438 463 C455 474 455 498 438 509 L347 567 C328 579 304 566 304 544 Z" fill="#F4C97A" transform="translate(0, 26)"/>
+
+  <!-- 우측 필기 노트 시트 -->
+  <rect x="556" y="244" width="288" height="536" rx="68" fill="#FFFFFF" stroke="#1F4A3F" stroke-width="44"/>
+  <!-- 필기 노트 3줄 (상단 오커 아이디어 훅 + 본문 2줄) -->
+  <line x1="628" y1="392" x2="772" y2="392" stroke="#C8641E" stroke-width="48" stroke-linecap="round"/>
+  <line x1="628" y1="512" x2="772" y2="512" stroke="#1F4A3F" stroke-width="48" stroke-linecap="round"/>
+  <line x1="628" y1="632" x2="720" y2="632" stroke="#1F4A3F" stroke-width="48" stroke-linecap="round"/>
+</svg>

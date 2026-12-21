@@ -372,9 +372,11 @@ export default function HomePage() {
               onClick={() => setNav("all")}
               className="flex items-center gap-2.5"
             >
-              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#1F4A3F] text-sm font-bold text-white shadow-sm">
-                R
-              </span>
+              <img
+                src="/logo.svg"
+                alt="ReelsNote"
+                className="h-8 w-8 rounded-xl shadow-xs"
+              />
               <span className="text-[17px] font-bold tracking-tight text-[#181614]">
                 ReelsNote
               </span>
