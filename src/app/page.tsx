@@ -20,6 +20,7 @@ import {
   IconArrowUpRight,
   IconBookOpen,
   IconCheck,
+  IconCopy,
   IconGitMerge,
   IconImagePlus,
   IconInbox,
@@ -66,6 +67,7 @@ export default function HomePage() {
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [aiSynthesis, setAiSynthesis] = useState<IdeaSynthesisRecord | null>(null);
+  const [syntheses, setSyntheses] = useState<IdeaSynthesisRecord[]>([]);
   const [synthesizing, setSynthesizing] = useState(false);
 
   const [activeNote, setActiveNote] = useState<NoteRecord | null>(null);
@@ -93,14 +95,16 @@ export default function HomePage() {
     setLoading(true);
     try {
       const authHeaders = await getAuthHeaders();
-      const [notesRes, foldersRes, jobsRes] = await Promise.all([
+      const [notesRes, foldersRes, jobsRes, ideasRes] = await Promise.all([
         fetch("/api/notes", { headers: authHeaders }),
         fetch("/api/folders", { headers: authHeaders }),
         fetch("/api/share", { headers: authHeaders }),
+        fetch("/api/ideas", { headers: authHeaders }),
       ]);
       const notesData = await notesRes.json();
       const foldersData = await foldersRes.json();
       const jobsData = await jobsRes.json();
+      const ideasData = await ideasRes.json();
 
       if (Array.isArray(notesData.notes)) {
         setNotes(notesData.notes);
@@ -118,6 +122,9 @@ export default function HomePage() {
       }
       if (Array.isArray(jobsData.jobs)) {
         setJobs(jobsData.jobs);
+      }
+      if (Array.isArray(ideasData.syntheses)) {
+        setSyntheses(ideasData.syntheses);
       }
     } catch {
       showToast("데이터를 불러오는 중 오류가 발생했습니다.");
@@ -242,6 +249,9 @@ export default function HomePage() {
         return;
       }
       setAiSynthesis(data.synthesis);
+      if (data.synthesis) {
+        setSyntheses((prev) => [data.synthesis, ...prev]);
+      }
       showToast(
         data.mode === "gemini"
           ? "Gemini AI가 심층 통합 기획서를 생성했습니다."
@@ -251,6 +261,25 @@ export default function HomePage() {
       showToast("AI 조합 요청 중 오류가 발생했습니다.");
     } finally {
       setSynthesizing(false);
+    }
+  };
+
+  const handleDeleteSynthesis = async (id: string) => {
+    try {
+      const authHeaders = await getAuthHeaders();
+      const res = await fetch(`/api/ideas?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: authHeaders,
+      });
+      if (!res.ok) {
+        showToast("기획서 삭제에 실패했습니다.");
+        return;
+      }
+      setSyntheses((prev) => prev.filter((item) => item.id !== id));
+      if (aiSynthesis?.id === id) setAiSynthesis(null);
+      showToast("저장된 기획서가 삭제되었습니다.");
+    } catch {
+      showToast("기획서 삭제 중 오류가 발생했습니다.");
     }
   };
 
@@ -902,6 +931,90 @@ export default function HomePage() {
                 onOpenNote={(n) => setActiveNote(n)}
                 onCopyText={handleCopy}
               />
+
+              {/* 저장된 기획서 히스토리 (내용 엮기 스튜디오) */}
+              {nav === "weave" && (
+                <section className="mb-8">
+                  <div className="mb-4 flex items-center justify-between">
+                    <h2 className="font-editorial text-xl font-bold text-[#181614]">
+                      저장된 기획서 히스토리
+                    </h2>
+                    <span className="font-mono-ui text-xs text-stone-400">
+                      총 {syntheses.length}건
+                    </span>
+                  </div>
+                  {syntheses.length === 0 ? (
+                    <div className="paper-surface rounded-3xl p-8 text-center text-sm text-[#524D46]">
+                      아직 저장된 AI 기획서가 없습니다. 위 보드에서 노트 2개 이상을 선택해 &apos;AI 심층 기획서 생성&apos;을 실행해 보세요.
+                    </div>
+                  ) : (
+                    <div className="grid gap-4 xl:grid-cols-2">
+                      {syntheses.map((item) => (
+                        <article
+                          key={item.id}
+                          className="paper-surface flex flex-col justify-between rounded-3xl p-6"
+                        >
+                          <div>
+                            <div className="flex items-start justify-between gap-3">
+                              <h3 className="font-editorial text-lg font-bold text-[#181614]">
+                                {item.title}
+                              </h3>
+                              <span className="shrink-0 text-xs text-stone-400">
+                                {formatRelativeDate(item.createdAt)}
+                              </span>
+                            </div>
+                            <p className="mt-2 text-[13.5px] leading-relaxed text-[#524D46]">
+                              {item.bridgeSummary}
+                            </p>
+                            {item.synthesizedBullets.length > 0 && (
+                              <ul className="mt-3.5 space-y-1.5 text-[13px] text-[#36322D]">
+                                {item.synthesizedBullets.slice(0, 3).map((b, i) => (
+                                  <li key={i} className="flex items-start gap-2">
+                                    <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#1F4A3F]" />
+                                    <span>{b}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200/80 pt-3.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAiSynthesis(item);
+                                window.scrollTo({ top: 0, behavior: "smooth" });
+                              }}
+                              className="rounded-full bg-[#E6F0EC] px-3.5 py-1.5 text-xs font-bold text-[#1F4A3F] transition hover:bg-[#D5E6DF]"
+                            >
+                              보드에서 열기
+                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCopy(item.prdMarkdown || `# ${item.title}\n\n${item.bridgeSummary}`)
+                                }
+                                className="inline-flex items-center gap-1 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                              >
+                                <IconCopy className="h-3.5 w-3.5" />
+                                <span>PRD 복사</span>
+                              </button>
+                              <button
+                                type="button"
+                                title="기획서 삭제"
+                                onClick={() => handleDeleteSynthesis(item.id)}
+                                className="rounded-full p-1.5 text-stone-400 hover:bg-red-50 hover:text-red-600"
+                              >
+                                <IconTrash className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
 
               {/* 필터 & 뷰 밀도 전환 툴바 */}
               <div className="mb-6 flex flex-wrap items-center justify-between gap-3">

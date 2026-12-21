@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
-import { SynthesizeIdeasInputSchema } from "@/core/types";
+import { SynthesizeIdeasInputSchema, type IdeaSynthesisRecord } from "@/core/types";
 import { synthesizeNotesToIdea, type SynthesisSourceNote } from "@/core/synthesizer";
 import { getRequestSupabase } from "@/lib/supabase";
-import { getMemoryNotes } from "@/lib/note-store";
+import { getMemoryNotes, getMemorySyntheses } from "@/lib/note-store";
 
 export async function POST(request: Request) {
   let body: unknown;
@@ -21,7 +21,6 @@ export async function POST(request: Request) {
   }
 
   let sourceNotes: SynthesisSourceNote[] = parsed.data.notes ?? [];
-
   const { supabase, userId } = await getRequestSupabase(request);
 
   if (sourceNotes.length < 2) {
@@ -65,6 +64,13 @@ export async function POST(request: Request) {
   try {
     const { idea, mode } = await synthesizeNotesToIdea({ notes: sourceNotes });
 
+    let savedRecord: IdeaSynthesisRecord = {
+      id: crypto.randomUUID(),
+      sourceNoteIds: sourceNotes.map((n) => n.id),
+      createdAt: new Date().toISOString(),
+      ...idea,
+    };
+
     if (supabase) {
       const payload: Record<string, unknown> = {
         title: idea.title,
@@ -78,16 +84,26 @@ export async function POST(request: Request) {
         payload.user_id = userId;
       }
       // 0002 마이그레이션이 적용되어 있으면 DB에도 자동 저장 (미적용 시 무시)
-      await supabase.from("idea_syntheses").insert(payload);
+      const { data, error } = await supabase
+        .from("idea_syntheses")
+        .insert(payload)
+        .select("id, created_at")
+        .single();
+      if (!error && data) {
+        savedRecord = {
+          ...savedRecord,
+          id: data.id,
+          createdAt: data.created_at,
+        };
+      } else {
+        getMemorySyntheses().unshift(savedRecord);
+      }
+    } else {
+      getMemorySyntheses().unshift(savedRecord);
     }
 
     return NextResponse.json({
-      synthesis: {
-        id: crypto.randomUUID(),
-        sourceNoteIds: sourceNotes.map((n) => n.id),
-        createdAt: new Date().toISOString(),
-        ...idea,
-      },
+      synthesis: savedRecord,
       mode,
     });
   } catch (err) {

@@ -1,4 +1,4 @@
-import type { FolderRecord, NoteRecord } from "@/core/types";
+import type { FolderRecord, IdeaSynthesisRecord, NoteRecord } from "@/core/types";
 
 const DEFAULT_FOLDERS: FolderRecord[] = [
   { id: "capstone", name: "캡스톤 기획", color: "#1F4A3F", sortOrder: 1 },
@@ -10,6 +10,7 @@ const DEFAULT_FOLDERS: FolderRecord[] = [
 const globalForNotes = globalThis as unknown as {
   __reelsnote_memory_notes__?: NoteRecord[];
   __reelsnote_memory_folders__?: FolderRecord[];
+  __reelsnote_memory_syntheses__?: IdeaSynthesisRecord[];
 };
 
 export function getMemoryNotes(): NoteRecord[] {
@@ -24,6 +25,13 @@ export function getMemoryFolders(): FolderRecord[] {
     globalForNotes.__reelsnote_memory_folders__ = [...DEFAULT_FOLDERS];
   }
   return globalForNotes.__reelsnote_memory_folders__;
+}
+
+export function getMemorySyntheses(): IdeaSynthesisRecord[] {
+  if (!globalForNotes.__reelsnote_memory_syntheses__) {
+    globalForNotes.__reelsnote_memory_syntheses__ = [];
+  }
+  return globalForNotes.__reelsnote_memory_syntheses__;
 }
 
 export interface SupabaseNoteRow {
