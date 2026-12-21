@@ -4,7 +4,7 @@ import { analyzeReelToNote } from "@/core/analyzer";
 import { extractUrlContent } from "@/core/extractor";
 import { parseSourceUrl } from "@/core/url-parser";
 import { buildEmbeddingText, generateEmbedding, toPgVectorLiteral } from "@/core/embeddings";
-import { getServerSupabase } from "@/lib/supabase";
+import { getRequestSupabase } from "@/lib/supabase";
 import {
   getMemoryNotes,
   mapRowToNote,
@@ -18,7 +18,7 @@ export async function GET(request: Request) {
   const folderId = searchParams.get("folderId")?.trim() || "";
   const query = searchParams.get("q")?.trim().toLowerCase() || "";
 
-  const supabase = getServerSupabase();
+  const { supabase } = await getRequestSupabase(request);
   if (!supabase) {
     const filtered = getMemoryNotes().filter((note) => {
       if (category && category !== "all" && note.category !== category) return false;
@@ -110,7 +110,7 @@ export async function POST(request: Request) {
       media,
     });
 
-    const supabase = getServerSupabase();
+    const { supabase, userId } = await getRequestSupabase(request);
     if (!supabase) {
       const record: NoteRecord = {
         id: crypto.randomUUID(),
@@ -142,6 +142,9 @@ export async function POST(request: Request) {
       source_platform: parsedUrl.platform,
       raw_input: rawText || extracted.description || extracted.title || "",
     };
+    if (userId) {
+      basePayload.user_id = userId;
+    }
     if (embeddingVec) {
       basePayload.embedding = toPgVectorLiteral(embeddingVec);
     }

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getServerSupabase } from "@/lib/supabase";
+import { getRequestSupabase } from "@/lib/supabase";
 import { getMemoryNotes, mapRowToNote } from "@/lib/note-store";
 
 const PatchNoteSchema = z.object({
@@ -25,7 +25,7 @@ export async function PATCH(
     return NextResponse.json({ error: "수정할 필드 형식이 올바르지 않습니다." }, { status: 400 });
   }
 
-  const supabase = getServerSupabase();
+  const { supabase } = await getRequestSupabase(request);
   if (!supabase) {
     const target = getMemoryNotes().find((n) => n.id === id);
     if (!target) {
@@ -62,11 +62,11 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
-  const supabase = getServerSupabase();
+  const { supabase } = await getRequestSupabase(request);
 
   if (!supabase) {
     const notes = getMemoryNotes();

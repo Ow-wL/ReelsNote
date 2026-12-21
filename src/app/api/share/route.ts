@@ -5,7 +5,7 @@ import { extractUrlContent } from "@/core/extractor";
 import { parseSourceUrl } from "@/core/url-parser";
 import { buildEmbeddingText, generateEmbedding, toPgVectorLiteral } from "@/core/embeddings";
 import type { IngestionJobRecord, NoteRecord } from "@/core/types";
-import { getServerSupabase } from "@/lib/supabase";
+import { getRequestSupabase } from "@/lib/supabase";
 import { getMemoryNotes, mapRowToNote } from "@/lib/note-store";
 
 const globalForJobs = globalThis as unknown as {
@@ -35,8 +35,8 @@ const ResolveJobSchema = z.object({
   folderId: z.string().optional().nullable(),
 });
 
-export async function GET() {
-  const supabase = getServerSupabase();
+export async function GET(request: Request) {
+  const { supabase } = await getRequestSupabase(request);
   if (!supabase) {
     return NextResponse.json({
       jobs: getMemoryJobs().filter((j) => j.status !== "ready"),
@@ -119,7 +119,7 @@ export async function POST(request: Request) {
       media,
     });
 
-    const supabase = getServerSupabase();
+    const { supabase, userId } = await getRequestSupabase(request);
     if (!supabase) {
       const created: NoteRecord = {
         id: crypto.randomUUID(),
@@ -148,6 +148,9 @@ export async function POST(request: Request) {
       source_platform: parsedUrl.platform,
       raw_input: rawText || extracted.description || extracted.title || "",
     };
+    if (userId) {
+      basePayload.user_id = userId;
+    }
     if (embeddingVec) {
       basePayload.embedding = toPgVectorLiteral(embeddingVec);
     }
@@ -186,17 +189,21 @@ export async function POST(request: Request) {
       createdAt: new Date().toISOString(),
     };
 
-    const supabase = getServerSupabase();
+    const { supabase, userId } = await getRequestSupabase(request);
     if (supabase) {
+      const jobPayload: Record<string, unknown> = {
+        source_url: job.sourceUrl,
+        source_platform: job.sourcePlatform,
+        raw_text: job.rawText,
+        status: "needs_input",
+        error_reason: job.errorReason,
+      };
+      if (userId) {
+        jobPayload.user_id = userId;
+      }
       const { data, error } = await supabase
         .from("ingestion_jobs")
-        .insert({
-          source_url: job.sourceUrl,
-          source_platform: job.sourcePlatform,
-          raw_text: job.rawText,
-          status: "needs_input",
-          error_reason: job.errorReason,
-        })
+        .insert(jobPayload)
         .select("*")
         .single();
 
@@ -229,7 +236,7 @@ export async function PATCH(request: Request) {
   }
 
   const { jobId, rawText, mediaBase64, mediaMimeType, folderId } = parsed.data;
-  const supabase = getServerSupabase();
+  const { supabase, userId } = await getRequestSupabase(request);
 
   let sourceUrl: string | null = null;
   let platform: IngestionJobRecord["sourcePlatform"] = "instagram_reels";
@@ -263,19 +270,27 @@ export async function PATCH(request: Request) {
 
     let savedNote: NoteRecord;
     if (supabase) {
+      const embeddingVec = await generateEmbedding(buildEmbeddingText(note));
+      const notePayload: Record<string, unknown> = {
+        title: note.title,
+        category: note.category,
+        summary: note.summary,
+        markdown_content: note.markdownContent,
+        app_idea_hook: note.appIdeaHook,
+        tags: note.tags,
+        source_url: sourceUrl,
+        source_platform: platform,
+        raw_input: rawText,
+      };
+      if (userId) {
+        notePayload.user_id = userId;
+      }
+      if (embeddingVec) {
+        notePayload.embedding = toPgVectorLiteral(embeddingVec);
+      }
       const { data, error } = await supabase
         .from("notes")
-        .insert({
-          title: note.title,
-          category: note.category,
-          summary: note.summary,
-          markdown_content: note.markdownContent,
-          app_idea_hook: note.appIdeaHook,
-          tags: note.tags,
-          source_url: sourceUrl,
-          source_platform: platform,
-          raw_input: rawText,
-        })
+        .insert(notePayload)
         .select("*")
         .single();
 

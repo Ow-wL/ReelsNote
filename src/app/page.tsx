@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import type { User } from "@supabase/supabase-js";
+import { getAuthHeaders, getBrowserSupabase } from "@/lib/supabase-browser";
 import {
   CATEGORY_LABELS,
   NOTE_CATEGORIES,
@@ -33,6 +35,7 @@ import { LiveWeaveBoard } from "@/components/LiveWeaveBoard";
 import { NoteReaderDrawer } from "@/components/NoteReaderDrawer";
 import { ShareModal } from "@/components/ShareModal";
 import { CommandPalette } from "@/components/CommandPalette";
+import { AuthModal } from "@/components/AuthModal";
 
 type NavView = "all" | "weave" | "inbox" | `folder:${string}`;
 
@@ -66,6 +69,8 @@ export default function HomePage() {
   const [activeNote, setActiveNote] = useState<NoteRecord | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
 
@@ -83,10 +88,11 @@ export default function HomePage() {
   const fetchAll = useCallback(async () => {
     setLoading(true);
     try {
+      const authHeaders = await getAuthHeaders();
       const [notesRes, foldersRes, jobsRes] = await Promise.all([
-        fetch("/api/notes"),
-        fetch("/api/folders"),
-        fetch("/api/share"),
+        fetch("/api/notes", { headers: authHeaders }),
+        fetch("/api/folders", { headers: authHeaders }),
+        fetch("/api/share", { headers: authHeaders }),
       ]);
       const notesData = await notesRes.json();
       const foldersData = await foldersRes.json();
@@ -117,7 +123,29 @@ export default function HomePage() {
   }, [showToast]);
 
   useEffect(() => {
-    fetchAll();
+    const supabase = getBrowserSupabase();
+    if (!supabase) {
+      fetchAll();
+      return;
+    }
+
+    let mounted = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setAuthUser(data.session?.user ?? null);
+      fetchAll();
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!mounted) return;
+      setAuthUser(session?.user ?? null);
+      fetchAll();
+    });
+
+    return () => {
+      mounted = false;
+      listener.subscription.unsubscribe();
+    };
   }, [fetchAll]);
 
   useEffect(() => {
@@ -129,6 +157,7 @@ export default function HomePage() {
         setCmdOpen(false);
         setActiveNote(null);
         setShareOpen(false);
+        setAuthOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -187,9 +216,10 @@ export default function HomePage() {
     }
     setSynthesizing(true);
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch("/api/ideas/synthesize", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
           noteIds: selectedNotes.map((n) => n.id),
           notes: selectedNotes.map((n) => ({
@@ -227,9 +257,10 @@ export default function HomePage() {
     const palette = ["#1F4A3F", "#356684", "#B35A1B", "#6E4E82", "#4B6B43"];
     const color = palette[folders.length % palette.length];
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch("/api/folders", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({ name: trimmed, color }),
       });
       const data = await res.json();
@@ -252,9 +283,10 @@ export default function HomePage() {
       prev && prev.id === noteId ? { ...prev, folderId } : prev
     );
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch(`/api/notes/${noteId}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({ folderId }),
       });
       const data = await res.json();
@@ -278,9 +310,10 @@ export default function HomePage() {
       prev && prev.id === noteId ? { ...prev, userMemo } : prev
     );
     try {
+      const authHeaders = await getAuthHeaders();
       await fetch(`/api/notes/${noteId}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({ userMemo }),
       });
       showToast("여백 메모가 저장되었습니다.");
@@ -291,7 +324,8 @@ export default function HomePage() {
 
   const handleDeleteNote = async (noteId: string) => {
     try {
-      await fetch(`/api/notes/${noteId}`, { method: "DELETE" });
+      const authHeaders = await getAuthHeaders();
+      await fetch(`/api/notes/${noteId}`, { method: "DELETE", headers: authHeaders });
       setNotes((prev) => prev.filter((n) => n.id !== noteId));
       setSelectedIds((prev) => {
         const next = new Set(prev);
@@ -311,9 +345,10 @@ export default function HomePage() {
       return;
     }
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch("/api/share", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({ jobId, rawText: resolveMemo.trim() }),
       });
       const data = await res.json();
@@ -344,6 +379,16 @@ export default function HomePage() {
   const activeFolder = nav.startsWith("folder:")
     ? folders.find((f) => f.id === nav.slice(7))
     : null;
+
+  const userDisplayName =
+    (authUser?.user_metadata?.full_name as string | undefined) ||
+    (authUser?.user_metadata?.name as string | undefined) ||
+    authUser?.email?.split("@")[0] ||
+    "ReelsNote 서재";
+
+  const userInitials = authUser
+    ? userDisplayName.slice(0, 2).toUpperCase()
+    : "OW";
 
   const headingTitle =
     nav === "inbox"
@@ -402,6 +447,24 @@ export default function HomePage() {
 
             <button
               type="button"
+              onClick={() => setAuthOpen(true)}
+              className="inline-flex items-center gap-2 rounded-full border border-stone-300/90 bg-white/90 px-3 py-1.5 text-[12.5px] font-semibold text-[#181614] transition hover:bg-white"
+              title="계정 및 멀티 디바이스 동기화"
+            >
+              <span
+                className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold ${
+                  authUser ? "bg-[#1F4A3F] text-white" : "bg-[#181614] text-stone-50"
+                }`}
+              >
+                {userInitials}
+              </span>
+              <span className="hidden sm:inline">
+                {authUser ? userDisplayName : "로그인"}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShareOpen(true)}
               className="inline-flex items-center gap-2 rounded-full bg-[#1F4A3F] px-4 py-2 text-[13px] font-semibold text-white shadow-sm transition hover:bg-[#173A31]"
             >
@@ -416,22 +479,42 @@ export default function HomePage() {
       <div className="mx-auto grid min-h-[calc(100vh-64px)] max-w-[1440px] grid-cols-1 lg:grid-cols-12">
         {/* 좌측 리넨 사이드바 */}
         <aside className="hidden flex-col border-r border-stone-200/80 bg-[#F2EEE6] px-5 py-7 lg:col-span-3 lg:flex xl:col-span-2">
-          <div className="mb-7 flex items-center gap-3 px-2">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#181614] text-sm font-bold text-stone-50">
-              OW
+          <button
+            type="button"
+            onClick={() => setAuthOpen(true)}
+            className="mb-7 flex w-full items-center gap-3 rounded-2xl px-2 py-2 text-left transition hover:bg-black/5"
+          >
+            <div
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
+                authUser ? "bg-[#1F4A3F] text-white" : "bg-[#181614] text-stone-50"
+              }`}
+            >
+              {userInitials}
             </div>
             <div className="min-w-0">
               <div className="truncate text-sm font-bold text-[#181614]">
-                ReelsNote 서재
+                {userDisplayName}
               </div>
               <div className="flex items-center gap-1.5 text-xs text-[#524D46]">
-                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-600" />
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    authUser
+                      ? "bg-emerald-600"
+                      : storageMode === "supabase"
+                      ? "bg-amber-500"
+                      : "bg-stone-400"
+                  }`}
+                />
                 <span className="truncate">
-                  {storageMode === "supabase" ? "Supabase 동기화" : "로컬 세션 모드"}
+                  {authUser
+                    ? "계정 실시간 동기화"
+                    : storageMode === "supabase"
+                    ? "로그인 · 기기 동기화"
+                    : "로컬 세션 모드"}
                 </span>
               </div>
             </div>
-          </div>
+          </button>
 
           <nav className="space-y-1.5">
             <button
@@ -1094,6 +1177,17 @@ export default function HomePage() {
         onClose={() => setCmdOpen(false)}
         onSelectNote={(n) => setActiveNote(n)}
         onSelectFolder={(fid) => setNav(`folder:${fid}`)}
+      />
+
+      {/* 계정 및 기기 동기화 모달 */}
+      <AuthModal
+        open={authOpen}
+        user={authUser}
+        onClose={() => setAuthOpen(false)}
+        onSignedOut={() => {
+          setAuthUser(null);
+          showToast("로그아웃되었습니다.");
+        }}
       />
 
       {/* 토스트 */}

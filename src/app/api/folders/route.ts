@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { CreateFolderInputSchema, type FolderRecord } from "@/core/types";
-import { getServerSupabase } from "@/lib/supabase";
+import { getRequestSupabase } from "@/lib/supabase";
 
 const DEFAULT_FOLDERS: FolderRecord[] = [
   { id: "capstone", name: "캡스톤 기획", color: "#1F4A3F", sortOrder: 1 },
@@ -28,8 +28,8 @@ interface SupabaseFolderRow {
   created_at: string;
 }
 
-export async function GET() {
-  const supabase = getServerSupabase();
+export async function GET(request: Request) {
+  const { supabase } = await getRequestSupabase(request);
   if (!supabase) {
     return NextResponse.json({ folders: getMemoryFolders(), storage: "memory" });
   }
@@ -79,7 +79,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const supabase = getServerSupabase();
+  const { supabase, userId } = await getRequestSupabase(request);
   if (!supabase) {
     const created: FolderRecord = {
       id: crypto.randomUUID(),
@@ -92,13 +92,18 @@ export async function POST(request: Request) {
     return NextResponse.json({ folder: created, storage: "memory" }, { status: 201 });
   }
 
+  const insertPayload: Record<string, unknown> = {
+    name: parsed.data.name,
+    color: parsed.data.color,
+    sort_order: 10,
+  };
+  if (userId) {
+    insertPayload.user_id = userId;
+  }
+
   const { data, error } = await supabase
     .from("folders")
-    .insert({
-      name: parsed.data.name,
-      color: parsed.data.color,
-      sort_order: 10,
-    })
+    .insert(insertPayload)
     .select("*")
     .single();
 

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { CATEGORY_LABELS, type FolderRecord, type NoteRecord } from "@/core/types";
+import { getAuthHeaders } from "@/lib/supabase-browser";
 import { IconSearch, IconSparkles } from "./Icons";
 
 interface CommandPaletteProps {
@@ -54,7 +55,10 @@ export function CommandPalette({
     const timer = setTimeout(async () => {
       setSearching(true);
       try {
-        const res = await fetch(`/api/notes/search?q=${encodeURIComponent(q)}&limit=8`);
+        const authHeaders = await getAuthHeaders();
+        const res = await fetch(`/api/notes/search?q=${encodeURIComponent(q)}&limit=8`, {
+          headers: authHeaders,
+        });
         const data = await res.json();
         if (Array.isArray(data.notes)) {
           setRemoteResults(

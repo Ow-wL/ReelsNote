@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { generateEmbedding, toPgVectorLiteral } from "@/core/embeddings";
 import type { NoteRecord } from "@/core/types";
-import { getServerSupabase } from "@/lib/supabase";
+import { getRequestSupabase } from "@/lib/supabase";
 import {
   getMemoryNotes,
   mapRowToNote,
@@ -30,7 +30,7 @@ export async function GET(request: Request) {
     });
   }
 
-  const supabase = getServerSupabase();
+  const { supabase } = await getRequestSupabase(request);
   if (!supabase) {
     const lower = query.toLowerCase();
     const matched: HybridSearchNote[] = getMemoryNotes()

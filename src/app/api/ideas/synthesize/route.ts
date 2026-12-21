@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { SynthesizeIdeasInputSchema } from "@/core/types";
 import { synthesizeNotesToIdea, type SynthesisSourceNote } from "@/core/synthesizer";
-import { getServerSupabase } from "@/lib/supabase";
+import { getRequestSupabase } from "@/lib/supabase";
 import { getMemoryNotes } from "@/lib/note-store";
 
 export async function POST(request: Request) {
@@ -22,8 +22,9 @@ export async function POST(request: Request) {
 
   let sourceNotes: SynthesisSourceNote[] = parsed.data.notes ?? [];
 
+  const { supabase, userId } = await getRequestSupabase(request);
+
   if (sourceNotes.length < 2) {
-    const supabase = getServerSupabase();
     if (supabase) {
       const { data } = await supabase
         .from("notes")
@@ -64,17 +65,20 @@ export async function POST(request: Request) {
   try {
     const { idea, mode } = await synthesizeNotesToIdea({ notes: sourceNotes });
 
-    const supabase = getServerSupabase();
     if (supabase) {
-      // 0002 마이그레이션이 적용되어 있으면 DB에도 자동 저장 (미적용 시 무시)
-      await supabase.from("idea_syntheses").insert({
+      const payload: Record<string, unknown> = {
         title: idea.title,
         source_note_ids: sourceNotes.map((n) => n.id),
         bridge_summary: idea.bridgeSummary,
         synthesized_bullets: idea.synthesizedBullets,
         mvp_pitch: idea.mvpPitch,
         prd_markdown: idea.prdMarkdown,
-      });
+      };
+      if (userId) {
+        payload.user_id = userId;
+      }
+      // 0002 마이그레이션이 적용되어 있으면 DB에도 자동 저장 (미적용 시 무시)
+      await supabase.from("idea_syntheses").insert(payload);
     }
 
     return NextResponse.json({

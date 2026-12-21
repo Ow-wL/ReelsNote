@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import type { FolderRecord, IngestionJobRecord, NoteRecord } from "@/core/types";
+import { getAuthHeaders } from "@/lib/supabase-browser";
 import { IconImagePlus, IconSparkles, IconX } from "./Icons";
 
 interface ShareModalProps {
@@ -54,9 +55,10 @@ export function ShareModal({
     setError("");
     setLoading(true);
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch("/api/share", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
           url: url.trim(),
           rawText: rawText.trim(),

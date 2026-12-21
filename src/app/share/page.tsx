@@ -4,6 +4,7 @@ import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { IconCheck, IconSparkles } from "@/components/Icons";
+import { getAuthHeaders } from "@/lib/supabase-browser";
 
 function ShareReceiverInner() {
   const searchParams = useSearchParams();
@@ -25,9 +26,10 @@ function ShareReceiverInner() {
     let cancelled = false;
     (async () => {
       try {
+        const authHeaders = await getAuthHeaders();
         const res = await fetch("/api/share", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...authHeaders },
           body: JSON.stringify({ url: sharedUrl, rawText: sharedText }),
         });
         const data = await res.json();
