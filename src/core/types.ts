@@ -40,7 +40,7 @@ export const CreateNoteInputSchema = z
     rawText: z.string().trim().optional().default(""),
     mediaBase64: z.string().optional(),
     mediaMimeType: z.string().optional(),
-    folderId: z.string().uuid().optional().nullable(),
+    folderId: z.string().min(1).optional().nullable(),
   })
   .refine(
     (data) =>
