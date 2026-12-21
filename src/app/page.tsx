@@ -26,10 +26,12 @@ import {
   IconLayoutGrid,
   IconLightbulb,
   IconList,
+  IconPencil,
   IconPlay,
   IconPlus,
   IconSearch,
   IconTerminal,
+  IconTrash,
 } from "@/components/Icons";
 import { LiveWeaveBoard } from "@/components/LiveWeaveBoard";
 import { NoteReaderDrawer } from "@/components/NoteReaderDrawer";
@@ -73,6 +75,8 @@ export default function HomePage() {
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
+  const [editingFolderName, setEditingFolderName] = useState("");
 
   const [resolvingJobId, setResolvingJobId] = useState<string | null>(null);
   const [resolveMemo, setResolveMemo] = useState("");
@@ -272,6 +276,67 @@ export default function HomePage() {
       }
     } catch {
       showToast("폴더 생성에 실패했습니다.");
+    }
+  };
+
+  const handleRenameFolder = async (folderId: string) => {
+    const trimmed = editingFolderName.trim();
+    if (!trimmed) {
+      setEditingFolderId(null);
+      return;
+    }
+    try {
+      const authHeaders = await getAuthHeaders();
+      const res = await fetch(`/api/folders/${folderId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ name: trimmed }),
+      });
+      const data = await res.json();
+      if (res.ok && data.folder) {
+        setFolders((prev) =>
+          prev.map((f) => (f.id === folderId ? { ...f, name: data.folder.name } : f))
+        );
+        showToast(`폴더 이름이 '${data.folder.name}'으로 변경되었습니다.`);
+      } else {
+        showToast(data.error || "폴더 이름 변경에 실패했습니다.");
+      }
+    } catch {
+      showToast("폴더 이름 변경 중 오류가 발생했습니다.");
+    } finally {
+      setEditingFolderId(null);
+      setEditingFolderName("");
+    }
+  };
+
+  const handleDeleteFolder = async (folderId: string, folderName: string) => {
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(`'${folderName}' 폴더를 삭제할까요? 안의 노트는 미분류로 안전하게 유지됩니다.`)
+    ) {
+      return;
+    }
+    try {
+      const authHeaders = await getAuthHeaders();
+      const res = await fetch(`/api/folders/${folderId}`, {
+        method: "DELETE",
+        headers: authHeaders,
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || "폴더 삭제에 실패했습니다.");
+        return;
+      }
+      setFolders((prev) => prev.filter((f) => f.id !== folderId));
+      setNotes((prev) =>
+        prev.map((n) => (n.folderId === folderId ? { ...n, folderId: null } : n))
+      );
+      if (nav === `folder:${folderId}`) {
+        setNav("all");
+      }
+      showToast(`'${folderName}' 폴더가 삭제되었습니다. 노트는 보존됩니다.`);
+    } catch {
+      showToast("폴더 삭제 중 오류가 발생했습니다.");
     }
   };
 
@@ -607,28 +672,76 @@ export default function HomePage() {
               {folders.map((folder) => {
                 const count = notes.filter((n) => n.folderId === folder.id).length;
                 const active = nav === `folder:${folder.id}`;
+                const isEditing = editingFolderId === folder.id;
+                if (isEditing) {
+                  return (
+                    <form
+                      key={folder.id}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleRenameFolder(folder.id);
+                      }}
+                      className="px-1"
+                    >
+                      <input
+                        type="text"
+                        value={editingFolderName}
+                        onChange={(e) => setEditingFolderName(e.target.value)}
+                        onBlur={() => handleRenameFolder(folder.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") setEditingFolderId(null);
+                        }}
+                        autoFocus
+                        className="w-full rounded-xl border border-[#1F4A3F] bg-white px-3 py-2 text-xs text-[#181614] outline-none"
+                      />
+                    </form>
+                  );
+                }
                 return (
-                  <button
+                  <div
                     key={folder.id}
-                    type="button"
-                    onClick={() => setNav(`folder:${folder.id}`)}
-                    className={`flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-[14px] transition ${
+                    className={`group flex w-full items-center justify-between rounded-2xl px-3.5 py-2 text-[14px] transition ${
                       active
                         ? "bg-white font-bold text-[#181614] shadow-sm"
                         : "font-medium text-[#524D46] hover:bg-black/5"
                     }`}
                   >
-                    <span className="flex items-center gap-3 truncate">
+                    <button
+                      type="button"
+                      onClick={() => setNav(`folder:${folder.id}`)}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                    >
                       <span
                         className="h-2.5 w-2.5 shrink-0 rounded-full"
                         style={{ backgroundColor: folder.color }}
                       />
                       <span className="truncate">{folder.name}</span>
-                    </span>
-                    <span className="font-mono-ui text-xs text-stone-400">
-                      {count}
-                    </span>
-                  </button>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        title="폴더 이름 변경"
+                        onClick={() => {
+                          setEditingFolderId(folder.id);
+                          setEditingFolderName(folder.name);
+                        }}
+                        className="hidden rounded p-1 text-stone-400 hover:bg-stone-200/70 hover:text-[#181614] group-hover:inline-flex"
+                      >
+                        <IconPencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="폴더 삭제"
+                        onClick={() => handleDeleteFolder(folder.id, folder.name)}
+                        className="hidden rounded p-1 text-stone-400 hover:bg-red-50 hover:text-red-600 group-hover:inline-flex"
+                      >
+                        <IconTrash className="h-3.5 w-3.5" />
+                      </button>
+                      <span className="font-mono-ui pl-1 text-xs text-stone-400">
+                        {count}
+                      </span>
+                    </div>
+                  </div>
                 );
               })}
             </div>

@@ -1,24 +1,7 @@
 import { NextResponse } from "next/server";
 import { CreateFolderInputSchema, type FolderRecord } from "@/core/types";
 import { getRequestSupabase } from "@/lib/supabase";
-
-const DEFAULT_FOLDERS: FolderRecord[] = [
-  { id: "capstone", name: "캡스톤 기획", color: "#1F4A3F", sortOrder: 1 },
-  { id: "nextjs", name: "Next.js 공부", color: "#356684", sortOrder: 2 },
-  { id: "ui", name: "UI 레퍼런스", color: "#B35A1B", sortOrder: 3 },
-  { id: "ai", name: "AI 에이전트", color: "#6E4E82", sortOrder: 4 },
-];
-
-const globalForFolders = globalThis as unknown as {
-  __reelsnote_memory_folders__?: FolderRecord[];
-};
-
-function getMemoryFolders(): FolderRecord[] {
-  if (!globalForFolders.__reelsnote_memory_folders__) {
-    globalForFolders.__reelsnote_memory_folders__ = [...DEFAULT_FOLDERS];
-  }
-  return globalForFolders.__reelsnote_memory_folders__;
-}
+import { getMemoryFolders } from "@/lib/note-store";
 
 interface SupabaseFolderRow {
   id: string;
