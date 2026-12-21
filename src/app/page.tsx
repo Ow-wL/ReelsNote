@@ -34,7 +34,7 @@ import {
   IconTrash,
 } from "@/components/Icons";
 import { LiveWeaveBoard } from "@/components/LiveWeaveBoard";
-import { NoteReaderDrawer } from "@/components/NoteReaderDrawer";
+import { NoteReaderDrawer, type NoteEditPayload } from "@/components/NoteReaderDrawer";
 import { ShareModal } from "@/components/ShareModal";
 import { CommandPalette } from "@/components/CommandPalette";
 import { AuthModal } from "@/components/AuthModal";
@@ -384,6 +384,37 @@ export default function HomePage() {
       showToast("여백 메모가 저장되었습니다.");
     } catch {
       showToast("메모 저장 중 오류가 발생했습니다.");
+    }
+  };
+
+  const handleUpdateNote = async (
+    noteId: string,
+    payload: NoteEditPayload
+  ): Promise<boolean> => {
+    try {
+      const authHeaders = await getAuthHeaders();
+      const res = await fetch(`/api/notes/${noteId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "노트 수정에 실패했습니다.");
+        return false;
+      }
+      const updatedFields = data.note ?? payload;
+      setNotes((prev) =>
+        prev.map((n) => (n.id === noteId ? { ...n, ...updatedFields } : n))
+      );
+      setActiveNote((prev) =>
+        prev && prev.id === noteId ? { ...prev, ...updatedFields } : prev
+      );
+      showToast("노트 내용이 저장되었습니다.");
+      return true;
+    } catch {
+      showToast("노트 수정 중 오류가 발생했습니다.");
+      return false;
     }
   };
 
@@ -1259,6 +1290,7 @@ export default function HomePage() {
         onToggleSelect={toggleSelect}
         onMoveFolder={handleMoveFolder}
         onSaveMemo={handleSaveMemo}
+        onUpdateNote={handleUpdateNote}
         onJumpNote={(n) => setActiveNote(n)}
         onWeavePair={handleWeavePair}
         onDelete={handleDeleteNote}

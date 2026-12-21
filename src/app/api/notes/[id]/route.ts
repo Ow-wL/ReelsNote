@@ -1,9 +1,16 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { NOTE_CATEGORIES } from "@/core/types";
 import { getRequestSupabase } from "@/lib/supabase";
 import { getMemoryNotes, mapRowToNote } from "@/lib/note-store";
 
 const PatchNoteSchema = z.object({
+  title: z.string().trim().min(2, "제목은 2자 이상 입력해 주세요.").max(120).optional(),
+  category: z.enum(NOTE_CATEGORIES).optional(),
+  summary: z.string().trim().min(5, "요약은 5자 이상 입력해 주세요.").max(500).optional(),
+  markdownContent: z.string().trim().min(10, "본문은 10자 이상 입력해 주세요.").optional(),
+  appIdeaHook: z.string().trim().max(400).optional(),
+  tags: z.array(z.string().trim().min(1).max(30)).max(5).optional(),
   folderId: z.string().nullable().optional(),
   userMemo: z.string().max(2000).optional(),
 });
@@ -22,7 +29,10 @@ export async function PATCH(
 
   const parsed = PatchNoteSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "수정할 필드 형식이 올바르지 않습니다." }, { status: 400 });
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message ?? "수정할 필드 형식이 올바르지 않습니다." },
+      { status: 400 }
+    );
   }
 
   const { supabase } = await getRequestSupabase(request);
@@ -31,12 +41,28 @@ export async function PATCH(
     if (!target) {
       return NextResponse.json({ error: "노트를 찾을 수 없습니다." }, { status: 404 });
     }
+    if (parsed.data.title !== undefined) target.title = parsed.data.title;
+    if (parsed.data.category !== undefined) target.category = parsed.data.category;
+    if (parsed.data.summary !== undefined) target.summary = parsed.data.summary;
+    if (parsed.data.markdownContent !== undefined)
+      target.markdownContent = parsed.data.markdownContent;
+    if (parsed.data.appIdeaHook !== undefined)
+      target.appIdeaHook = parsed.data.appIdeaHook;
+    if (parsed.data.tags !== undefined) target.tags = parsed.data.tags;
     if (parsed.data.folderId !== undefined) target.folderId = parsed.data.folderId;
     if (parsed.data.userMemo !== undefined) target.userMemo = parsed.data.userMemo;
     return NextResponse.json({ note: target, storage: "memory" });
   }
 
   const updates: Record<string, unknown> = {};
+  if (parsed.data.title !== undefined) updates.title = parsed.data.title;
+  if (parsed.data.category !== undefined) updates.category = parsed.data.category;
+  if (parsed.data.summary !== undefined) updates.summary = parsed.data.summary;
+  if (parsed.data.markdownContent !== undefined)
+    updates.markdown_content = parsed.data.markdownContent;
+  if (parsed.data.appIdeaHook !== undefined)
+    updates.app_idea_hook = parsed.data.appIdeaHook;
+  if (parsed.data.tags !== undefined) updates.tags = parsed.data.tags;
   if (parsed.data.folderId !== undefined) updates.folder_id = parsed.data.folderId;
   if (parsed.data.userMemo !== undefined) updates.user_memo = parsed.data.userMemo;
 
