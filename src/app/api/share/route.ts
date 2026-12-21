@@ -3,6 +3,7 @@ import { z } from "zod";
 import { analyzeReelToNote } from "@/core/analyzer";
 import { extractUrlContent } from "@/core/extractor";
 import { parseSourceUrl } from "@/core/url-parser";
+import { buildEmbeddingText, generateEmbedding, toPgVectorLiteral } from "@/core/embeddings";
 import type { IngestionJobRecord, NoteRecord } from "@/core/types";
 import { getServerSupabase } from "@/lib/supabase";
 import { getMemoryNotes, mapRowToNote } from "@/lib/note-store";
@@ -134,7 +135,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ status: "ready", note: created, mode }, { status: 201 });
     }
 
-    const basePayload = {
+    const embeddingVec = await generateEmbedding(buildEmbeddingText(note));
+
+    const basePayload: Record<string, unknown> = {
       title: note.title,
       category: note.category,
       summary: note.summary,
@@ -145,6 +148,9 @@ export async function POST(request: Request) {
       source_platform: parsedUrl.platform,
       raw_input: rawText || extracted.description || extracted.title || "",
     };
+    if (embeddingVec) {
+      basePayload.embedding = toPgVectorLiteral(embeddingVec);
+    }
 
     const insertPayload = folderId ? { ...basePayload, folder_id: folderId } : basePayload;
     let { data, error } = await supabase.from("notes").insert(insertPayload).select("*").single();

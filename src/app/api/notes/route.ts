@@ -3,6 +3,7 @@ import { CreateNoteInputSchema, type NoteRecord } from "@/core/types";
 import { analyzeReelToNote } from "@/core/analyzer";
 import { extractUrlContent } from "@/core/extractor";
 import { parseSourceUrl } from "@/core/url-parser";
+import { buildEmbeddingText, generateEmbedding, toPgVectorLiteral } from "@/core/embeddings";
 import { getServerSupabase } from "@/lib/supabase";
 import {
   getMemoryNotes,
@@ -128,7 +129,9 @@ export async function POST(request: Request) {
       );
     }
 
-    const basePayload = {
+    const embeddingVec = await generateEmbedding(buildEmbeddingText(note));
+
+    const basePayload: Record<string, unknown> = {
       title: note.title,
       category: note.category,
       summary: note.summary,
@@ -139,6 +142,9 @@ export async function POST(request: Request) {
       source_platform: parsedUrl.platform,
       raw_input: rawText || extracted.description || extracted.title || "",
     };
+    if (embeddingVec) {
+      basePayload.embedding = toPgVectorLiteral(embeddingVec);
+    }
 
     const insertPayload = folderId ? { ...basePayload, folder_id: folderId } : basePayload;
 

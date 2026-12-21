@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { CATEGORY_LABELS, type FolderRecord, type NoteRecord } from "@/core/types";
-import { IconSearch } from "./Icons";
+import { IconSearch, IconSparkles } from "./Icons";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -11,6 +11,12 @@ interface CommandPaletteProps {
   onClose: () => void;
   onSelectNote: (note: NoteRecord) => void;
   onSelectFolder: (folderId: string) => void;
+}
+
+interface SearchItem {
+  note: NoteRecord;
+  matchType?: "semantic" | "keyword";
+  similarity?: number;
 }
 
 export function CommandPalette({
@@ -22,19 +28,58 @@ export function CommandPalette({
   onSelectFolder,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
+  const [remoteResults, setRemoteResults] = useState<SearchItem[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [semanticUsed, setSemanticUsed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
       setQuery("");
+      setRemoteResults(null);
+      setSemanticUsed(false);
       setTimeout(() => inputRef.current?.focus(), 30);
     }
   }, [open]);
 
+  useEffect(() => {
+    const q = query.trim();
+    if (!open || q.length < 2) {
+      setRemoteResults(null);
+      setSemanticUsed(false);
+      setSearching(false);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const res = await fetch(`/api/notes/search?q=${encodeURIComponent(q)}&limit=8`);
+        const data = await res.json();
+        if (Array.isArray(data.notes)) {
+          setRemoteResults(
+            data.notes.map((n: NoteRecord & { matchType?: "semantic" | "keyword"; similarity?: number }) => ({
+              note: n,
+              matchType: n.matchType,
+              similarity: n.similarity,
+            }))
+          );
+          setSemanticUsed(Boolean(data.semanticEnabled));
+        }
+      } catch {
+        setRemoteResults(null);
+      } finally {
+        setSearching(false);
+      }
+    }, 260);
+
+    return () => clearTimeout(timer);
+  }, [open, query]);
+
   if (!open) return null;
 
   const q = query.trim().toLowerCase();
-  const matchedNotes = notes
+  const localMatched: SearchItem[] = notes
     .filter(
       (n) =>
         !q ||
@@ -42,7 +87,11 @@ export function CommandPalette({
           .toLowerCase()
           .includes(q)
     )
-    .slice(0, 8);
+    .slice(0, 8)
+    .map((note) => ({ note, matchType: "keyword" }));
+
+  const displayedNotes =
+    remoteResults && remoteResults.length > 0 ? remoteResults : localMatched;
 
   const matchedFolders = folders.filter(
     (f) => !q || f.name.toLowerCase().includes(q)
@@ -63,24 +112,35 @@ export function CommandPalette({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="릴스 노트, 요약 키워드, 폴더 검색..."
+            placeholder="자연어나 키워드로 검색 (예: 로그인 애니메이션 릴스)..."
             className="w-full bg-transparent text-[15px] text-[#181614] placeholder-stone-400 outline-none"
           />
-          <span className="font-mono-ui rounded-md border border-stone-200 bg-stone-100 px-2 py-0.5 text-[11px] text-stone-500">
-            ESC
-          </span>
+          {searching ? (
+            <span className="text-[11px] font-medium text-[#1F4A3F]">검색 중</span>
+          ) : (
+            <span className="font-mono-ui rounded-md border border-stone-200 bg-stone-100 px-2 py-0.5 text-[11px] text-stone-500">
+              ESC
+            </span>
+          )}
         </div>
 
         <div className="max-h-96 overflow-y-auto p-2.5">
-          <div className="px-3 py-1.5 text-[11px] font-bold tracking-wider text-stone-400 uppercase">
-            저장된 릴스 필기
+          <div className="flex items-center justify-between px-3 py-1.5 text-[11px] font-bold tracking-wider text-stone-400 uppercase">
+            <span>저장된 릴스 필기</span>
+            {semanticUsed && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#E6F0EC] px-2 py-0.5 text-[10px] font-bold text-[#1F4A3F] normal-case">
+                <IconSparkles className="h-3 w-3" />
+                pgvector 시맨틱 검색
+              </span>
+            )}
           </div>
-          {matchedNotes.length === 0 ? (
+
+          {displayedNotes.length === 0 ? (
             <div className="px-3 py-4 text-xs text-stone-400">
               일치하는 필기 노트가 없습니다.
             </div>
           ) : (
-            matchedNotes.map((n) => (
+            displayedNotes.map(({ note: n, matchType }) => (
               <button
                 key={n.id}
                 type="button"
@@ -90,11 +150,18 @@ export function CommandPalette({
                 }}
                 className="flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left text-[13.5px] transition hover:bg-[#F9F7F3]"
               >
-                <span className="truncate font-semibold text-[#181614]">
+                <span className="min-w-0 truncate font-semibold text-[#181614]">
                   {n.title}
                 </span>
-                <span className="shrink-0 text-xs text-[#8A8277]">
-                  {CATEGORY_LABELS[n.category]}
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {matchType === "semantic" && (
+                    <span className="rounded-full bg-[#E6F0EC] px-2 py-0.5 text-[10px] font-bold text-[#1F4A3F]">
+                      시맨틱
+                    </span>
+                  )}
+                  <span className="text-xs text-[#8A8277]">
+                    {CATEGORY_LABELS[n.category]}
+                  </span>
                 </span>
               </button>
             ))
