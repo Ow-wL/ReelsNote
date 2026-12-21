@@ -4,50 +4,25 @@ import { analyzeReelToNote } from "@/core/analyzer";
 import { extractUrlContent } from "@/core/extractor";
 import { parseSourceUrl } from "@/core/url-parser";
 import { getServerSupabase } from "@/lib/supabase";
-
-const memoryStore: NoteRecord[] = [];
-
-interface SupabaseNoteRow {
-  id: string;
-  title: string;
-  category: NoteRecord["category"];
-  summary: string;
-  markdown_content: string;
-  app_idea_hook: string;
-  tags: string[];
-  source_url: string | null;
-  source_platform: NoteRecord["sourcePlatform"];
-  raw_input: string;
-  created_at: string;
-}
-
-function mapRowToNote(row: SupabaseNoteRow): NoteRecord {
-  return {
-    id: row.id,
-    title: row.title,
-    category: row.category,
-    summary: row.summary,
-    markdownContent: row.markdown_content,
-    appIdeaHook: row.app_idea_hook,
-    tags: row.tags ?? [],
-    sourceUrl: row.source_url,
-    sourcePlatform: row.source_platform,
-    rawInput: row.raw_input,
-    createdAt: row.created_at,
-  };
-}
+import {
+  getMemoryNotes,
+  mapRowToNote,
+  type SupabaseNoteRow,
+} from "@/lib/note-store";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const category = searchParams.get("category")?.trim() || "";
+  const platform = searchParams.get("platform")?.trim() || "";
+  const folderId = searchParams.get("folderId")?.trim() || "";
   const query = searchParams.get("q")?.trim().toLowerCase() || "";
 
   const supabase = getServerSupabase();
   if (!supabase) {
-    const filtered = memoryStore.filter((note) => {
-      if (category && category !== "all" && note.category !== category) {
-        return false;
-      }
+    const filtered = getMemoryNotes().filter((note) => {
+      if (category && category !== "all" && note.category !== category) return false;
+      if (platform && platform !== "all" && note.sourcePlatform !== platform) return false;
+      if (folderId && folderId !== "all" && note.folderId !== folderId) return false;
       if (query) {
         const haystack =
           `${note.title} ${note.summary} ${note.markdownContent} ${note.appIdeaHook} ${note.tags.join(" ")}`.toLowerCase();
@@ -62,10 +37,13 @@ export async function GET(request: Request) {
     .from("notes")
     .select("*")
     .order("created_at", { ascending: false })
-    .limit(50);
+    .limit(60);
 
   if (category && category !== "all") {
     req = req.eq("category", category);
+  }
+  if (platform && platform !== "all") {
+    req = req.eq("source_platform", platform);
   }
   if (query) {
     req = req.or(
@@ -81,7 +59,11 @@ export async function GET(request: Request) {
     );
   }
 
-  const notes = (data as SupabaseNoteRow[]).map(mapRowToNote);
+  let notes = (data as SupabaseNoteRow[]).map(mapRowToNote);
+  if (folderId && folderId !== "all") {
+    notes = notes.filter((n) => n.folderId === folderId);
+  }
+
   return NextResponse.json({ notes, storage: "supabase" });
 }
 
@@ -104,7 +86,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { url, rawText, mediaBase64, mediaMimeType } = parsedInput.data;
+  const { url, rawText, mediaBase64, mediaMimeType, folderId } = parsedInput.data;
   const parsedUrl = parseSourceUrl(url);
 
   try {
@@ -135,30 +117,47 @@ export async function POST(request: Request) {
         sourceUrl: parsedUrl.normalizedUrl,
         sourcePlatform: parsedUrl.platform,
         rawInput: rawText,
+        folderId: folderId ?? null,
+        userMemo: "",
         createdAt: new Date().toISOString(),
       };
-      memoryStore.unshift(record);
+      getMemoryNotes().unshift(record);
       return NextResponse.json(
         { note: record, mode, storage: "memory" },
         { status: 201 }
       );
     }
 
-    const { data, error } = await supabase
+    const basePayload = {
+      title: note.title,
+      category: note.category,
+      summary: note.summary,
+      markdown_content: note.markdownContent,
+      app_idea_hook: note.appIdeaHook,
+      tags: note.tags,
+      source_url: parsedUrl.normalizedUrl,
+      source_platform: parsedUrl.platform,
+      raw_input: rawText || extracted.description || extracted.title || "",
+    };
+
+    const insertPayload = folderId ? { ...basePayload, folder_id: folderId } : basePayload;
+
+    let { data, error } = await supabase
       .from("notes")
-      .insert({
-        title: note.title,
-        category: note.category,
-        summary: note.summary,
-        markdown_content: note.markdownContent,
-        app_idea_hook: note.appIdeaHook,
-        tags: note.tags,
-        source_url: parsedUrl.normalizedUrl,
-        source_platform: parsedUrl.platform,
-        raw_input: rawText || extracted.description || extracted.title || "",
-      })
+      .insert(insertPayload)
       .select("*")
       .single();
+
+    // 0002 마이그레이션 적용 전에도 folder_id 에러 없이 안전하게 저장되도록 폴백
+    if (error && folderId && error.message.includes("folder_id")) {
+      const retry = await supabase
+        .from("notes")
+        .insert(basePayload)
+        .select("*")
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       return NextResponse.json(
